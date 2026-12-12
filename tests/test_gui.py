@@ -111,10 +111,11 @@ def test_tick_and_assign_to_visit(app):
     d.save()  # a new patient becomes the patient of the visit
     d.win.destroy()
     assert app.work_patient.get() == 'Test Person (#1)'
-    app.visit_time_var.set('2024-01-02 03:00')
     mid = app.rows[0]['id']
     app.tree.selection_set(f'm{mid}')
     app._toggle_check(None)
+    assert app.visit_time_var.get() == app.rows[0]['test_time'][:16]  # earliest ticked blow
+    app.visit_time_var.set('2024-01-02 03:00')
     assert app.checked == {mid} and app.tree.set(f'm{mid}', 'check') == '[x]'
     app.assign_checked()
     (v,) = app.db.visits(1)

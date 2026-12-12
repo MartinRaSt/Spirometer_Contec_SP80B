@@ -51,7 +51,8 @@ REPO_URL = 'https://github.com/MartinRaSt/Spirometer_Contec_SP80B'
 log = logging.getLogger('spirometer')
 
 HELP_TEXT = '''USUAL WORK FLOW
-1. Visit time: date and time of the examination (prefilled with now), YYYY-MM-DD HH:MM.
+1. Visit time: date and time of the examination, YYYY-MM-DD HH:MM. Prefilled with now;
+   ticking blows sets it to the time of the earliest ticked blow (can be changed).
 2. Patient: choose the patient, or New patient... (name required; birth date, sex and
    height are needed for predicted values).
 3. Download from device: the spirometer must be connected by USB and switched on, the
@@ -510,6 +511,9 @@ class SpirometerApp:
             mid = int(item[1:])
             self.checked ^= {mid}
             self.tree.set(item, 'check', '[x]' if mid in self.checked else '[ ]')
+        times = [r['test_time'] for r in self.rows if r['id'] in self.checked]
+        if times:  # the visit starts with its earliest blow
+            self.visit_time_var.set(min(times)[:16])
         self._update_checked()
         return 'break' if event is not None else None
 

@@ -137,7 +137,7 @@ A patient has visits (examinations); a visit has a time and one or more measurem
 usually three). The blows of a visit are shown together in one plot.
 
 - Usual work flow (bar **Visit time / Patient** under the menu):
-  1. enter the visit time (prefilled with now) and choose the patient, or **New patient...**
+  1. enter the visit time (prefilled with now; ticking blows sets it to the earliest ticked blow) and choose the patient, or **New patient...**
      (a saved patient becomes the patient of the visit; in **Patients...** use
      **Use for visit** or double-click);
   2. **Download from device** - afterwards the **Downloaded** tab shows the new measurements;

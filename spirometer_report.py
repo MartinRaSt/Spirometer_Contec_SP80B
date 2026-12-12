@@ -230,6 +230,10 @@ def build_pdf(path, patient, rows, selected_ids=(), equation='nhanes') -> None:
     one page per selected measurement."""
     path = Path(path)
     selected = [r for r in rows if r['id'] in set(selected_ids)]
+    if not selected and rows:  # nothing selected: the last visit (or the last blow)
+        last = rows[-1]
+        key = last['visit_id'] if 'visit_id' in last.keys() else None
+        selected = [r for r in rows if key is not None and r['visit_id'] == key] or [last]
     visits = {}
     for r in selected:
         visits.setdefault(r['visit_time'] if 'visit_time' in r.keys() else None, []).append(r)
@@ -303,14 +307,16 @@ def _summary_page(patient, rows, equation) -> Figure:
             p = predicted(patient, r, equation)
             pct = (lambda k: f'{r[k] / p[k] * 100:.0f}' if p and r[k] else '-')
             cells.append([r['test_time'][:16], _f(r['fvc']), pct('fvc'), _f(r['fev1']),
-                          pct('fev1'), _f(r['fev1_fvc'], 1), _f(r['pef'])])
+                          pct('fev1'), _f(r['fev1_fvc'], 1), _f(r['pef']), _f(r['fef25']),
+                          _f(r['fef50']), _f(r['fef75']), _f(r['fef2575'])])
         if cells:
             h = row_h * (len(cells) + 1)
             ax = fig.add_axes([0.08, y - h, 0.84, h])
             ax.axis('off')
             t = ax.table(cellText=cells, colLabels=['Date', 'FVC L', '% pred', 'FEV1 L', '% pred',
-                                                     'FEV1/FVC %', 'PEF L/s'],
-                         loc='upper left', cellLoc='right')
+                                                     'FEV1/FVC', 'PEF L/s', 'FEF25', 'FEF50',
+                                                     'FEF75', 'FEF25-75'],
+                         colWidths=[0.17] + [0.083] * 10, loc='upper left', cellLoc='right')
             t.auto_set_font_size(False)
             t.set_fontsize(7)
         if len(cells) < len(rows):

@@ -161,3 +161,46 @@ def test_newer_database_refused(tmp_path):
     con.close()
     with pytest.raises(ValueError, match='newer program'):
         sdb.Database(path)
+
+
+@pytest.mark.parametrize('fields', [
+    {'name': 'X', 'birth_date': '1899-12-31'}, {'name': 'X', 'birth_date': '2999-01-01'},
+    {'name': 'X', 'height_cm': '30'}, {'name': 'X', 'height_cm': 'abc'},
+    {'name': 'X', 'email': 'no-at-sign'}, {'name': 'X', 'ethnicity': 'other'},
+    {'name': 'X' * 300}, {'name': '   '}])
+def test_implausible_patient_rejected(db, fields):
+    with pytest.raises(ValueError):
+        db.add_patient(**fields)
+
+
+def test_patient_input_normalised(db):
+    pid = db.add_patient(name='  A  ', height_cm='175,5', email=' a@b.cz ')
+    p = db.patient(pid)
+    assert (p['name'], p['height_cm'], p['email']) == ('A', 175.5, 'a@b.cz')
+
+
+@pytest.mark.parametrize('when', ['1999-12-31 10:00', '2999-01-01 10:00', 'yesterday'])
+def test_implausible_visit_time_rejected(db, when):
+    pid = db.add_patient(name='A')
+    with pytest.raises(ValueError):
+        db.add_visit(pid, when)
+
+
+def test_import_skips_bad_files(db, tmp_path):
+    folder = sample_folder(tmp_path)
+    (folder / '20240101000000.dt').write_bytes(b'garbage')
+    (folder / 'not-a-time.dt').write_bytes((ROOT / 'examples' / 'sample.dt').read_bytes())
+    with pytest.raises(ValueError):
+        db.import_folder(folder)  # without an error list the first bad file stops
+    errors = []
+    assert db.import_folder(folder, errors)[1] == 3
+    assert len(errors) == 2 and len(db.measurements()) == 1
+
+
+def test_not_a_database_and_missing_folder(tmp_path):
+    bad = tmp_path / 'bad.db'
+    bad.write_bytes(b'this is not sqlite' * 100)
+    with pytest.raises(ValueError):
+        sdb.Database(bad)
+    with pytest.raises(ValueError):
+        sdb.Database(tmp_path / 'missing' / 'x.db')

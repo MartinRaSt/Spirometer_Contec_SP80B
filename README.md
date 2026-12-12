@@ -183,6 +183,22 @@ usually three). The blows of a visit are shown together in one plot.
 - **Help > About** shows the program version, the database file, its version and the number
   of patients and measurements.
 
+**Input checks, errors, help**
+
+- Input is checked before it is saved: patient name (required), birth date (valid date
+  between 1900 and today), height 40-250 cm (comma or dot), sex, ethnicity, e-mail
+  addresses; visit time `YYYY-MM-DD HH:MM` between 2000 and today; SMTP server, port
+  1-65535, security, sender. A wrong value shows a message and nothing is saved.
+- Importing a folder skips damaged `.dt` / `.xml` files and lists them; the rest is
+  imported. A file that is not a database is refused when opened.
+- Errors (file open in another program, no network, wrong e-mail password, device not
+  connected, ...) are shown as a message; the program keeps running. The details with the
+  traceback go to the log file `.spirometer_sp80b.log` in the user's home folder
+  (Help > Open log file; rotated at 1 MB, 3 old files kept).
+- **Help > User guide** (F1) describes the work flow, **Help > About** the versions.
+  `--help` and `--version` work for `spirometer_gui.py` and `spirometer_usb.py`; the command
+  line download returns exit code 1 with a short message on error.
+
 **Menu**
 
 | Menu | Item | What it does |

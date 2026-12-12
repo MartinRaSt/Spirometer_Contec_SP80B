@@ -276,7 +276,21 @@ def main():
     g.add_argument('--list', action='store_true', help='list stored records (no files written)')
     g.add_argument('--out', help='output folder; existing records are skipped')
     g.add_argument('--db', help='SQLite database (spirometer_db); existing records are skipped')
+    from spirometer_db import APP_VERSION
+    ap.add_argument('--version', action='version', version=f'%(prog)s {APP_VERSION}')
     args = ap.parse_args()
+    try:
+        run(args)
+    except KeyboardInterrupt:
+        print('interrupted; measurements saved so far are kept', file=sys.stderr)
+        return 130
+    except (ValueError, RuntimeError, OSError) as exc:  # expected failures: no traceback
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+def run(args):
     if args.db:
         from spirometer_db import Database
         db = Database(args.db)
@@ -302,4 +316,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

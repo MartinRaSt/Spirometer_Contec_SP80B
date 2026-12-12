@@ -13,7 +13,12 @@ Usage:
 """
 
 import argparse
+import sys
 import json
+import logging
+import logging.handlers
+import smtplib
+import webbrowser
 import platform
 import sqlite3
 import queue
@@ -36,6 +41,46 @@ from spirometer_db import Database, age_at
 DEFAULT_DB = Path(__file__).resolve().with_name('spirometer.db')
 # per-user settings outside the database (which database to open)
 CONFIG_FILE = Path.home() / '.spirometer_sp80b.json'
+LOG_FILE = Path.home() / '.spirometer_sp80b.log'
+REPO_URL = 'https://github.com/MartinRaSt/Spirometer_Contec_SP80B'
+log = logging.getLogger('spirometer')
+
+HELP_TEXT = '''USUAL WORK FLOW
+1. Visit time: date and time of the examination (prefilled with now), YYYY-MM-DD HH:MM.
+2. Patient: choose the patient, or New patient... (name required; birth date, sex and
+   height are needed for predicted values).
+3. Download from device: the spirometer must be connected by USB and switched on, the
+   vendor software closed. The list then shows the unassigned measurements.
+4. Tick the blows of the visit: click in the Tick column, or select rows and press Space.
+5. Assign ticked to visit.
+
+VIEWING
+- Show: all measurements, unassigned ones, or one patient (grouped by visits).
+- One blow selected: plots and a table with values from the curve, from the device and
+  predicted values. A visit (or several blows) selected: all curves in one plot with the
+  values, predicted values and the ATS/ERS repeatability check.
+- Predicted values: the equation (NHANES III, ECCS 1993, Knudson 1983) applies to
+  measurements assigned to a patient with birth date, sex and height.
+- Longitudinal tab: best value of each day over time and the trend per year.
+
+MEASUREMENTS
+- Assign to visit... / Remove from visit: for the selected rows.
+- Double-click on a visit row: edit its time and note. Del on a visit row deletes the visit
+  (its measurements stay as unassigned); Del on measurements deletes them.
+- Measurements > Export selected to CSV: values and curve points.
+
+REPORT
+- Report > PDF report: for the patient chosen in Show; the selected visits get a page with
+  their curves. E-mail report sends the PDF (set up Report > E-mail settings first; the
+  password is asked for each time and never stored).
+
+DATA
+- File > Open / New database: where the data are kept. Backup / Restore database.
+- Device > Erase device memory: only after everything is downloaded and two confirmations.
+
+KEYS
+F1 help, Del delete, Space tick, Double-click edit visit, Ctrl+Q exit.
+'''
 
 # (label, unit, key in compute_params, database column)
 ROWS = [
@@ -180,6 +225,9 @@ class SpirometerApp:
         ttk.Label(root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W).pack(
             side=tk.BOTTOM, fill=tk.X)
         root.protocol('WM_DELETE_WINDOW', self.close)
+        root.report_callback_exception = self._on_error
+        root.bind_all('<F1>', lambda e: self.help())
+        root.bind_all('<Control-q>', lambda e: self.close())
         self.refresh()
 
     def _menu(self):
@@ -193,7 +241,7 @@ class SpirometerApp:
         m.add_command(label='Backup database...', command=self.backup)
         m.add_command(label='Restore database...', command=self.restore)
         m.add_separator()
-        m.add_command(label='Exit', command=self.close)
+        m.add_command(label='Exit', command=self.close, accelerator='Ctrl+Q')
         bar.add_cascade(label='File', menu=m)
         m = tk.Menu(bar, tearoff=False)
         m.add_command(label='Export selected to CSV...', command=self.export_csv)
@@ -212,6 +260,10 @@ class SpirometerApp:
         m.add_command(label='E-mail settings...', command=self.email_settings)
         bar.add_cascade(label='Report', menu=m)
         m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='User guide', command=self.help, accelerator='F1')
+        m.add_command(label='Documentation online', command=lambda: webbrowser.open(REPO_URL))
+        m.add_command(label='Open log file', command=self.open_log)
+        m.add_separator()
         m.add_command(label='About...', command=self.about)
         bar.add_cascade(label='Help', menu=m)
         self.root.config(menu=bar)
@@ -246,6 +298,32 @@ class SpirometerApp:
         self.checked.clear()
         self.show_var.set(SHOW_ALL)
         self.refresh()
+
+    def _on_error(self, exc_type, exc, tb):
+        """Any error in a callback: log it with the traceback and tell the user."""
+        log.error('unhandled error', exc_info=(exc_type, exc, tb))
+        messagebox.showerror('Error', f'{friendly_error(exc)}\n\nDetails are in the log file\n'
+                                      f'{LOG_FILE}', parent=self.root)
+
+    def help(self):
+        win = tk.Toplevel(self.root)
+        win.title('User guide')
+        win.transient(self.root)
+        self.place(win, 'help', 760, 640)
+        text = tk.Text(win, wrap=tk.WORD, padx=10, pady=8)
+        sb = ttk.Scrollbar(win, command=text.yview)
+        text.configure(yscrollcommand=sb.set)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        text.pack(fill=tk.BOTH, expand=True)
+        text.insert('1.0', HELP_TEXT)
+        text.configure(state=tk.DISABLED)
+        win.bind('<Escape>', lambda e: win.destroy())
+
+    def open_log(self):
+        if not LOG_FILE.exists():
+            messagebox.showinfo('Log', 'The log file is empty.')
+            return
+        webbrowser.open(LOG_FILE.as_uri())
 
     def about(self):
         db_files = sorted(self.db_path.parent.glob(f'{self.db_path.stem}.before-*.db'))
@@ -565,10 +643,21 @@ class SpirometerApp:
 
     def import_folder(self):
         folder = filedialog.askdirectory(title='Folder with .dt files (and .xml)')
-        if folder:
-            new, total = self.db.import_folder(Path(folder))
-            self.refresh()
-            messagebox.showinfo('Import', f'{new} new of {total} .dt files imported.')
+        if not folder:
+            return
+        errors = []
+        new, total = self.db.import_folder(Path(folder), errors)
+        self.refresh()
+        text = f'{new} new of {total} .dt files imported.'
+        if errors:
+            log.warning('import: %s', '; '.join(errors))
+            more = f'\n... and {len(errors) - 10} more (see the log)' if len(errors) > 10 else ''
+            messagebox.showwarning('Import', f'{text}\n\n{len(errors)} file(s) skipped:\n'
+                                             + '\n'.join(errors[:10]) + more)
+        elif total == 0:
+            messagebox.showinfo('Import', 'No .dt files found in this folder.')
+        else:
+            messagebox.showinfo('Import', text)
 
     def _in_thread(self, work, done):
         """Run work(db, progress) in a thread with its own database connection."""
@@ -582,7 +671,8 @@ class SpirometerApp:
             db = Database(self.db_path)
             try:
                 messages.put(('ok', work(db, messages.put)))
-            except Exception as exc:
+            except Exception as exc:  # reported to the user in poll()
+                log.error('background task failed', exc_info=True)
                 messages.put(('error', exc))
             finally:
                 db.close()
@@ -596,7 +686,7 @@ class SpirometerApp:
                         done(msg[1])
                     else:
                         self.status_var.set(f'Error: {msg[1]}')
-                        messagebox.showerror('Device', str(msg[1]), parent=self.root)
+                        messagebox.showerror('Error', friendly_error(msg[1]), parent=self.root)
                     return
                 self.status_var.set(msg)
             self.root.after(100, poll)
@@ -707,7 +797,8 @@ class SpirometerApp:
             ('host', 'SMTP server', None), ('port', 'Port', None),
             ('security', 'Security', ['ssl', 'starttls']), ('user', 'Login (user)', None),
             ('sender', 'Sender address', None)], values,
-            note='The password is not stored; it is asked for when sending.')
+            note='The password is not stored; it is asked for when sending.',
+            validate=validate_smtp)
         if form.result:
             for k in SMTP_KEYS:
                 self.db.set_setting(f'smtp_{k}', form.result[k].strip())
@@ -723,8 +814,9 @@ class SpirometerApp:
         form = FormDialog(self.root, 'E-mail report', [
             ('to', 'To', None), ('subject', 'Subject', None), ('body', 'Text', None)],
             {'to': patient['email'] or '', 'subject': f'Spirometry report - {patient["name"]}',
-             'body': 'Please find the spirometry report attached.'})
-        if not form.result or not form.result['to'].strip():
+             'body': 'Please find the spirometry report attached.'},
+            validate=validate_message)
+        if not form.result:
             return
         password = simpledialog.askstring('E-mail', f'Password for {settings["user"]}:',
                                           show='*', parent=self.root) if settings['user'] else ''
@@ -815,7 +907,7 @@ class AssignDialog:
 class FormDialog:
     """Modal form; result = {key: text} or None when cancelled."""
 
-    def __init__(self, parent, title, fields, values, note=''):
+    def __init__(self, parent, title, fields, values, note='', validate=None):
         self.result = None
         win = tk.Toplevel(parent)
         win.title(title)
@@ -835,7 +927,12 @@ class FormDialog:
                                                               columnspan=2, sticky=tk.W)
 
         def ok():
-            self.result = {k: v.get() for k, v in self.vars.items()}
+            result = {k: v.get().strip() for k, v in self.vars.items()}
+            error = validate(result) if validate else None
+            if error:
+                messagebox.showerror(title, error, parent=win)
+                return
+            self.result = result
             win.destroy()
         btn = ttk.Frame(frm)
         btn.grid(row=len(fields) + 1, column=0, columnspan=2, pady=(8, 0))
@@ -953,6 +1050,84 @@ class PatientsDialog:
             self.app.refresh()
 
 
+def validate_smtp(d) -> str:
+    """Error message for invalid e-mail settings, '' when valid."""
+    if not d['host'] or ' ' in d['host']:
+        return 'SMTP server: enter a host name such as smtp.gmail.com.'
+    if not d['port'].isdigit() or not 1 <= int(d['port']) <= 65535:
+        return 'Port must be a number 1-65535 (465 for ssl, 587 for starttls).'
+    if d['security'] not in ('ssl', 'starttls'):
+        return "Security must be 'ssl' or 'starttls'."
+    if not d['sender'] and not spirometer_db.EMAIL_RE.fullmatch(d['user']):
+        return 'Enter the sender address (the login is not an e-mail address).'
+    if d['sender'] and not spirometer_db.EMAIL_RE.fullmatch(d['sender']):
+        return f'Sender address "{d["sender"]}" is not valid.'
+    return ''
+
+
+def validate_message(d) -> str:
+    to = [a.strip() for a in d['to'].replace(';', ',').split(',') if a.strip()]
+    if not to:
+        return 'Enter the recipient address.'
+    bad = [a for a in to if not spirometer_db.EMAIL_RE.fullmatch(a)]
+    if bad:
+        return f'Not a valid e-mail address: {", ".join(bad)}'
+    if not d['subject']:
+        return 'Enter the subject.'
+    d['to'] = ', '.join(to)
+    return ''
+
+
+def friendly_error(exc) -> str:
+    """Message for the user; the traceback goes to the log."""
+    if isinstance(exc, PermissionError):
+        return (f'Cannot write or read {exc.filename or "the file"}: it is open in another '
+                'program (e.g. the PDF viewer) or you have no access to the folder.')
+    if isinstance(exc, FileNotFoundError):
+        return f'File or folder not found: {exc.filename or exc}'
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return ('Login to the e-mail server failed: wrong user name or password. '
+                'Gmail and similar services need an app password.')
+    if isinstance(exc, smtplib.SMTPException):
+        return f'The e-mail server refused the message: {exc}'
+    if isinstance(exc, (ConnectionError, TimeoutError)):
+        return f'No connection: {exc}. Check the network / the device and try again.'
+    if isinstance(exc, OSError) and getattr(exc, 'errno', None) in (11001, -2, -3):
+        return f'Server not found: {exc}. Check the SMTP server name and the network.'
+    if isinstance(exc, sqlite3.OperationalError):
+        return f'Database error: {exc}. If another program uses the database, close it.'
+    if isinstance(exc, (ValueError, RuntimeError)):
+        return str(exc)
+    return f'Unexpected error ({type(exc).__name__}): {exc}'
+
+
+def setup_logging() -> None:
+    handler = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=3,
+                                                   encoding='utf-8', delay=True)
+    handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
+def open_database_interactively(root, path):
+    """Database at path; on error ask for another file. None when the user gives up."""
+    while True:
+        try:
+            Database(path).close()
+            return path
+        except ValueError as exc:
+            log.error('cannot open database %s: %s', path, exc)
+            if not messagebox.askretrycancel(
+                    'Database', f'Cannot open the database\n{path}\n\n{exc}\n\n'
+                                'Retry chooses another database file.'):
+                return None
+            path = filedialog.asksaveasfilename(
+                title='Choose or create a database', defaultextension='.db',
+                confirmoverwrite=False, filetypes=[('Spirometer database', '*.db')])
+            if not path:
+                return None
+
+
 def load_config() -> dict:
     try:
         return json.loads(CONFIG_FILE.read_text(encoding='utf-8'))
@@ -970,13 +1145,26 @@ def save_config(db_path) -> None:
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Spirometer CONTEC SP80B GUI')
+    ap = argparse.ArgumentParser(
+        description='Spirometer CONTEC SP80B - patients, visits and measurements (GUI).',
+        epilog=f'User guide: F1 in the program. Log file: {LOG_FILE}')
     ap.add_argument('--db', help=f'database file (default: the last one used, else {DEFAULT_DB})')
+    ap.add_argument('--version', action='version',
+                    version=f'%(prog)s {spirometer_db.APP_VERSION} '
+                            f'(database version {spirometer_db.SCHEMA_VERSION})')
     args = ap.parse_args()
+    setup_logging()
+    log.info('start %s, database %s', spirometer_db.APP_VERSION, args.db)
     root = tk.Tk()
-    SpirometerApp(root, args.db or load_config().get('database') or DEFAULT_DB)
+    path = open_database_interactively(
+        root, Path(args.db or load_config().get('database') or DEFAULT_DB))
+    if path is None:
+        root.destroy()
+        return 1
+    SpirometerApp(root, path)
     root.mainloop()
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

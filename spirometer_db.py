@@ -11,11 +11,14 @@ A measurement without a visit is "unassigned".
 
 import re
 import sqlite3
+import struct
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-APP_VERSION = '1.2.0'
+import spirometer_parse as sp
+
+APP_VERSION = '1.3.0'
 # Version of the database layout, stored in PRAGMA user_version. Changing the layout:
 # raise SCHEMA_VERSION, update SCHEMA (new databases) and add a step to MIGRATIONS
 # (existing databases, one step per version).
@@ -28,6 +31,11 @@ PARAM_COLUMNS = {
 }
 PATIENT_FIELDS = ('name', 'birth_date', 'sex', 'height_cm', 'ethnicity', 'email', 'note')
 TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
+# plausibility limits of user input
+HEIGHT_RANGE_CM = (40, 250)
+EARLIEST_DATE = date(1900, 1, 1)
+MAX_TEXT = 200
+EMAIL_RE = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS patients (
@@ -125,10 +133,17 @@ MIGRATIONS = {2: _migrate_to_2}
 class Database:
     def __init__(self, path):
         self.path = Path(path)
-        self.con = sqlite3.connect(self.path)
+        if not self.path.parent.is_dir():
+            raise ValueError(f'folder {self.path.parent} does not exist')
+        # timeout: the download thread uses a second connection to the same file
+        self.con = sqlite3.connect(self.path, timeout=10)
         self.con.row_factory = sqlite3.Row
-        self.con.execute('PRAGMA foreign_keys = ON')
-        self._prepare()
+        try:
+            self.con.execute('PRAGMA foreign_keys = ON')
+            self._prepare()
+        except sqlite3.DatabaseError as exc:
+            self.con.close()
+            raise ValueError(f'{self.path} is not a valid database: {exc}') from exc
 
     @property
     def schema_version(self) -> int:
@@ -179,10 +194,20 @@ class Database:
     def import_file(self, dt_path: Path) -> bool:
         """Import a .dt file and the .xml next to it (vendor or spirometer_usb format)."""
         dt_path = Path(dt_path)
+        data = dt_path.read_bytes()
+        try:
+            n = sp.parse_dt_bytes(data)['n_points']
+        except (ValueError, struct.error) as exc:
+            raise ValueError(f'{dt_path.name}: not a valid .dt file ({exc})') from exc
+        if n < 2:
+            raise ValueError(f'{dt_path.name}: the curve has no points')
         params, height, weight, when = {}, None, None, None
         xml_path = dt_path.with_suffix('.xml')
         if xml_path.exists():
-            root = ET.parse(xml_path).getroot()
+            try:
+                root = ET.parse(xml_path).getroot()
+            except ET.ParseError as exc:
+                raise ValueError(f'{xml_path.name}: invalid XML ({exc})') from exc
             for p in root.iter('param'):
                 try:
                     params[p.findtext('name')] = float(p.findtext('value'))
@@ -190,20 +215,41 @@ class Database:
                     pass
             text = root.findtext('baseinfo/testtime') or ''
             if text:
-                when = datetime.strptime(text, TIME_FORMAT)
+                try:
+                    when = datetime.strptime(text, TIME_FORMAT)
+                except ValueError as exc:
+                    raise ValueError(f'{xml_path.name}: bad test time "{text}"') from exc
             height = _num(root.findtext('baseinfo/height'))
             weight = _num(root.findtext('baseinfo/weight'))
         if when is None:
             if not re.fullmatch(r'\d{14}', dt_path.stem):
                 raise ValueError(f'{dt_path}: no test time in .xml or file name')
-            when = datetime.strptime(dt_path.stem, '%Y%m%d%H%M%S')
-        return self.add_measurement(when, dt_path.read_bytes(), params, f'file:{dt_path.name}',
+            try:
+                when = datetime.strptime(dt_path.stem, '%Y%m%d%H%M%S')
+            except ValueError as exc:
+                raise ValueError(f'{dt_path.name}: file name is not a valid time') from exc
+        return self.add_measurement(when, data, params, f'file:{dt_path.name}',
                                     height, weight)
 
-    def import_folder(self, folder: Path) -> tuple:
-        """Import every .dt below folder; returns (new, total)."""
-        files = sorted(Path(folder).rglob('*.dt'))
-        return sum(self.import_file(f) for f in files), len(files)
+    def import_folder(self, folder: Path, errors=None) -> tuple:
+        """Import every .dt below folder; returns (new, total).
+
+        errors None: the first bad file raises ValueError. errors a list: bad files are
+        skipped and their messages appended to it.
+        """
+        folder = Path(folder)
+        if not folder.is_dir():
+            raise ValueError(f'{folder} is not a folder')
+        files = sorted(folder.rglob('*.dt'))
+        new = 0
+        for f in files:
+            try:
+                new += self.import_file(f)
+            except (ValueError, OSError) as exc:
+                if errors is None:
+                    raise ValueError(str(exc)) from exc
+                errors.append(f'{f}: {exc}' if str(f.name) not in str(exc) else str(exc))
+        return new, len(files)
 
     def measurements(self, patient_id=None, unassigned=False, visit_id=None) -> list:
         """Measurements with visit_time, patient_id and patient_name, ordered by time."""
@@ -358,9 +404,12 @@ def _visit_time(value) -> str:
     text = str(value).strip()
     for fmt in (TIME_FORMAT, '%Y-%m-%d %H:%M', '%Y-%m-%d'):
         try:
-            return datetime.strptime(text, fmt).strftime(TIME_FORMAT)
+            when = datetime.strptime(text, fmt)
         except ValueError:
-            pass
+            continue
+        if not datetime(2000, 1, 1) <= when <= datetime.now() + timedelta(days=1):
+            raise ValueError(f'visit time "{text}" must be between 2000 and today')
+        return when.strftime(TIME_FORMAT)
     raise ValueError(f'visit time "{text}" is not YYYY-MM-DD HH:MM')
 
 
@@ -368,13 +417,32 @@ def _patient_data(fields: dict) -> dict:
     unknown = set(fields) - set(PATIENT_FIELDS)
     if unknown:
         raise ValueError(f'unknown patient fields: {sorted(unknown)}')
-    data = {k: (v if v != '' else None) for k, v in fields.items()}
-    if 'name' in data and not (data['name'] or '').strip():
+    data = {k: (v.strip() if isinstance(v, str) else v) for k, v in fields.items()}
+    data = {k: (v if v != '' else None) for k, v in data.items()}
+    if 'name' in data and not data['name']:
         raise ValueError('patient name is required')
+    for k in ('name', 'email', 'note'):
+        if data.get(k) and len(data[k]) > MAX_TEXT * (5 if k == 'note' else 1):
+            raise ValueError(f'{k} is too long')
     if data.get('birth_date'):
-        date.fromisoformat(data['birth_date'])  # raises ValueError on a bad date
+        try:
+            born = date.fromisoformat(data['birth_date'])
+        except ValueError:
+            raise ValueError(f'birth date "{data["birth_date"]}" is not a valid date '
+                             'YYYY-MM-DD') from None
+        if not EARLIEST_DATE <= born <= date.today():
+            raise ValueError('birth date must be between 1900 and today')
     if data.get('height_cm') is not None:
-        data['height_cm'] = float(data['height_cm'])
+        try:
+            data['height_cm'] = float(str(data['height_cm']).replace(',', '.'))
+        except ValueError:
+            raise ValueError(f'height "{data["height_cm"]}" is not a number') from None
+        if not HEIGHT_RANGE_CM[0] <= data['height_cm'] <= HEIGHT_RANGE_CM[1]:
+            raise ValueError(f'height must be {HEIGHT_RANGE_CM[0]}-{HEIGHT_RANGE_CM[1]} cm')
+    if data.get('email') and not EMAIL_RE.fullmatch(data['email']):
+        raise ValueError(f'e-mail "{data["email"]}" is not valid')
+    if data.get('ethnicity') not in (None, 'white', 'black', 'mexican'):
+        raise ValueError("ethnicity must be 'white', 'black' or 'mexican'")
     if data.get('sex') not in (None, 'male', 'female'):
         raise ValueError("sex must be 'male' or 'female'")
     if 'ethnicity' in data and data['ethnicity'] is None:

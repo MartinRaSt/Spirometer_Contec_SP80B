@@ -141,7 +141,6 @@ def test_window_geometry_is_remembered(app):
 
 
 def test_equation_changes_visit_table(app):
-    import spirometer_gui
     pid = app.db.add_patient(name='P', birth_date='1984-01-01', sex='male', height_cm=180)
     app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
     app.refresh()
@@ -165,3 +164,36 @@ def test_about_and_config(app, tmp_path, monkeypatch):
     app.about()
     assert f'Database version {spirometer_gui.spirometer_db.SCHEMA_VERSION}' in shown[0][1]
     assert spirometer_gui.load_config()['database'] == str(app.db_path.resolve())
+
+
+def test_input_validators():
+    import spirometer_gui as g
+    ok = {'host': 'smtp.example.org', 'port': '465', 'security': 'ssl', 'user': 'u',
+          'sender': 'a@example.org'}
+    assert g.validate_smtp(ok) == ''
+    for bad in ({'port': '0'}, {'port': 'x'}, {'host': ''}, {'host': 'a b'},
+                {'security': 'tls'}, {'sender': 'bad'}, {'sender': '', 'user': 'u'}):
+        assert g.validate_smtp({**ok, **bad})
+    msg = {'to': ' a@b.cz; c@d.org ', 'subject': 'S', 'body': ''}
+    assert g.validate_message(msg) == '' and msg['to'] == 'a@b.cz, c@d.org'
+    assert g.validate_message({'to': 'x', 'subject': 'S', 'body': ''})
+    assert g.validate_message({'to': 'a@b.cz', 'subject': '', 'body': ''})
+
+
+def test_friendly_errors():
+    import smtplib
+    import spirometer_gui as g
+    assert 'open in another program' in g.friendly_error(PermissionError(13, 'x', 'r.pdf'))
+    assert 'app password' in g.friendly_error(smtplib.SMTPAuthenticationError(535, b'no'))
+    assert g.friendly_error(ValueError('bad input')) == 'bad input'
+
+
+def test_callback_error_is_reported_not_fatal(app, monkeypatch):
+    import spirometer_gui
+    shown = []
+    monkeypatch.setattr(spirometer_gui.messagebox, 'showerror', lambda *a, **k: shown.append(a))
+    try:
+        raise PermissionError(13, 'denied', 'report.pdf')
+    except PermissionError as exc:
+        app._on_error(type(exc), exc, exc.__traceback__)
+    assert 'report.pdf' in shown[0][1]

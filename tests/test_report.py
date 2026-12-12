@@ -118,3 +118,38 @@ def test_export_csv(tmp_path):
     pts = list(csv.DictReader(open(c, encoding='utf-8')))
     assert len(pts) == int(mrow['n_points']) == sp.parse_dt_bytes(DT)['n_points']
     assert {p['measurement_id'] for p in pts} == {'7'}
+
+
+def fake_mapi(monkeypatch, code=0):
+    calls = []
+
+    def send(session, hwnd, msg_ref, flags, reserved):
+        m = msg_ref._obj
+        calls.append({
+            'hwnd': hwnd, 'flags': flags, 'subject': m.lpszSubject, 'body': m.lpszNoteText,
+            'to': [m.lpRecips[i].lpszAddress for i in range(m.nRecipCount)],
+            'files': [m.lpFiles[i].lpszPathName for i in range(m.nFileCount)]})
+        return code
+    monkeypatch.setattr(rep, '_mapi_send_mail', lambda: send)
+    return calls
+
+
+def test_send_mapi_builds_message(tmp_path, monkeypatch):
+    calls = fake_mapi(monkeypatch)
+    pdf = tmp_path / 'r.pdf'
+    pdf.write_bytes(b'%PDF')
+    assert rep.send_mapi('a@b.cz; c@d.org', 'Subj', 'Body', [pdf], 123) is True
+    (c,) = calls
+    assert c['to'] == ['SMTP:a@b.cz', 'SMTP:c@d.org'] and c['files'] == [str(pdf.resolve())]
+    assert (c['subject'], c['body'], c['hwnd'], c['flags']) == ('Subj', 'Body', 123, 0x9)
+
+
+def test_send_mapi_without_recipient_and_errors(tmp_path, monkeypatch):
+    calls = fake_mapi(monkeypatch)
+    rep.send_mapi('', 'S', 'B', [])
+    assert calls[0]['to'] == [] and calls[0]['files'] == []
+    fake_mapi(monkeypatch, code=1)
+    assert rep.send_mapi('a@b.cz', 'S', 'B', []) is False  # cancelled by the user
+    fake_mapi(monkeypatch, code=2)
+    with pytest.raises(RuntimeError, match='MAPI code 2'):
+        rep.send_mapi('a@b.cz', 'S', 'B', [])

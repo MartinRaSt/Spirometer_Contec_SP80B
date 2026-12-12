@@ -197,3 +197,23 @@ def test_callback_error_is_reported_not_fatal(app, monkeypatch):
     except PermissionError as exc:
         app._on_error(type(exc), exc, exc.__traceback__)
     assert 'report.pdf' in shown[0][1]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Simple MAPI is Windows only')
+def test_email_report_via_mapi(app, monkeypatch):
+    import spirometer_gui
+    pid = app.db.add_patient(name='P', email='p@example.org')
+    app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
+    app.refresh()
+    app.show_box.current(2)
+    app.refresh()
+    app.root.update()
+    app.db.set_setting('smtp_method', 'mapi')
+    sent = []
+    monkeypatch.setattr(spirometer_gui.rep, 'send_mapi',
+                        lambda to, subject, body, files, hwnd: sent.append(
+                            (to, files[0].read_bytes()[:4])) or True)
+    app.email_report()
+    assert sent == [('p@example.org', b'%PDF')]
+    assert spirometer_gui.validate_smtp({'method': 'mapi', 'host': '', 'port': '',
+                                         'security': '', 'user': '', 'sender': ''}) == ''

@@ -224,8 +224,8 @@ usually three). The blows of a visit are shown together in one plot.
 | Device | Download to database | downloads all measurements from the spirometer; existing ones are kept |
 | Device | Erase device memory... | see below |
 | Report | PDF report... | saves the report of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
-| Report | E-mail report... | creates the same PDF and sends it as an attachment; the recipient is the patient's e-mail (can be changed) |
-| Report | E-mail settings... | SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; stored in the database. The password is never stored; it is asked for when sending. For Gmail use an app password. |
+| Report | E-mail report... | sends the PDF of the patient chosen in **Show** to the patient's e-mail address |
+| Report | E-mail settings... | **Sending**: `mapi` (Windows) opens the report as a new message in the default mail program (Outlook, Thunderbird, ...) with recipient, subject, text and the PDF filled in; you check and send it there, no server settings or password needed. `smtp` sends it directly: SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; the password is never stored, it is asked for when sending (Gmail needs an app password). Default on Windows: `mapi`. |
 
 **Erasing the device memory**
 

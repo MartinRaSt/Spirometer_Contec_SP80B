@@ -361,3 +361,77 @@ def send_email(settings: dict, password: str, to: str, subject: str, body: str,
         if settings['user']:
             server.login(settings['user'], password)
         server.send_message(msg)
+
+
+# ── Simple MAPI (Windows): opens a new message in the default mail program ──────
+
+MAPI_ERRORS = {
+    1: 'cancelled in the mail program',
+    2: 'the mail program reported a failure',
+    3: 'login to the mail program failed',
+    5: 'not enough memory',
+    11: 'an attachment was not found',
+    12: 'an attachment could not be opened',
+    14: 'unknown recipient',
+    15: 'bad recipient type',
+    25: 'invalid recipient address',
+}
+
+
+def _mapi_send_mail():
+    """MAPISendMailW from MAPI32.DLL (Windows 8 and newer)."""
+    import ctypes
+    try:
+        return ctypes.WinDLL('mapi32.dll').MAPISendMailW
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError('Simple MAPI is not available: no default mail program '
+                           '(Outlook, Thunderbird, ...) is set up in Windows') from exc
+
+
+def send_mapi(to: str, subject: str, body: str, attachments, parent_hwnd=0) -> bool:
+    """Open a new message with the attachments in the default mail program.
+
+    The user checks and sends it there. Returns False when the user cancelled.
+    """
+    import ctypes
+    from ctypes import POINTER, Structure, c_size_t, c_ulong, c_void_p, c_wchar_p
+
+    class RecipDesc(Structure):
+        _fields_ = [('ulReserved', c_ulong), ('ulRecipClass', c_ulong),
+                    ('lpszName', c_wchar_p), ('lpszAddress', c_wchar_p),
+                    ('ulEIDSize', c_ulong), ('lpEntryID', c_void_p)]
+
+    class FileDesc(Structure):
+        _fields_ = [('ulReserved', c_ulong), ('flFlags', c_ulong), ('nPosition', c_ulong),
+                    ('lpszPathName', c_wchar_p), ('lpszFileName', c_wchar_p),
+                    ('lpFileType', c_void_p)]
+
+    class Message(Structure):
+        _fields_ = [('ulReserved', c_ulong), ('lpszSubject', c_wchar_p),
+                    ('lpszNoteText', c_wchar_p), ('lpszMessageType', c_wchar_p),
+                    ('lpszDateReceived', c_wchar_p), ('lpszConversationID', c_wchar_p),
+                    ('flFlags', c_ulong), ('lpOriginator', POINTER(RecipDesc)),
+                    ('nRecipCount', c_ulong), ('lpRecips', POINTER(RecipDesc)),
+                    ('nFileCount', c_ulong), ('lpFiles', POINTER(FileDesc))]
+
+    MAPI_TO, MAPI_LOGON_UI, MAPI_DIALOG = 1, 0x1, 0x8
+    addresses = [a.strip() for a in to.replace(';', ',').split(',') if a.strip()]
+    recips = (RecipDesc * max(len(addresses), 1))()
+    for r, a in zip(recips, addresses):
+        r.ulRecipClass, r.lpszName, r.lpszAddress = MAPI_TO, a, f'SMTP:{a}'
+    paths = [Path(a).resolve() for a in attachments]
+    files = (FileDesc * max(len(paths), 1))()
+    for f, p in zip(files, paths):
+        f.nPosition, f.lpszPathName, f.lpszFileName = 0xFFFFFFFF, str(p), p.name
+    msg = Message(lpszSubject=subject, lpszNoteText=body, nRecipCount=len(addresses),
+                  lpRecips=recips, nFileCount=len(paths), lpFiles=files)
+
+    send = _mapi_send_mail()
+    send.argtypes = [c_size_t, c_size_t, POINTER(Message), c_ulong, c_ulong]
+    send.restype = c_ulong
+    code = send(0, parent_hwnd, ctypes.byref(msg), MAPI_LOGON_UI | MAPI_DIALOG, 0)
+    if code == 1:  # MAPI_USER_ABORT
+        return False
+    if code:
+        raise RuntimeError(f'Mail program: {MAPI_ERRORS.get(code, "error")} (MAPI code {code})')
+    return True

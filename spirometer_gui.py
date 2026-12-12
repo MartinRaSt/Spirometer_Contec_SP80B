@@ -13,6 +13,7 @@ Usage:
 """
 
 import argparse
+import shutil
 import sys
 import json
 import logging
@@ -74,7 +75,8 @@ MEASUREMENTS
 REPORT
 - Report > PDF report: for the patient chosen in Show; the selected visits get a page with
   their curves. E-mail report sends the PDF (set up Report > E-mail settings first; the
-  password is asked for each time and never stored).
+  password is asked for each time and never stored). With Sending = mapi (Windows) the
+  report opens as a new message in your mail program instead.
 
 DATA
 - File > Open / New database: where the data are kept. Backup / Restore database.
@@ -99,7 +101,9 @@ FIGURE_WIDTH_IN = 15  # same width as the stand-alone plot in spirometer_parse.p
 LONG_WIDTH_IN = 11.69  # longitudinal figure laid out as the A4 landscape page of the report
 EQUATIONS = {'NHANES III': 'nhanes', 'ECCS 1993': 'eccs', 'Knudson 1983': 'knudson'}
 SHOW_ALL, SHOW_UNASSIGNED = 'All measurements', 'Unassigned'
-SMTP_KEYS = ('host', 'port', 'security', 'user', 'sender')
+SMTP_KEYS = ('method', 'host', 'port', 'security', 'user', 'sender')
+# mapi: the default mail program of Windows opens the message; smtp: sent directly
+MAIL_METHODS = ['mapi', 'smtp'] if sys.platform == 'win32' else ['smtp']
 
 
 def fmt(value, digits=2) -> str:
@@ -115,6 +119,7 @@ class SpirometerApp:
         self.busy = False
         self._set_title()
         save_config(self.db_path)
+        self.temp_dirs = []  # reports handed to the mail program
         self.geometries = {}  # window key -> geometry, saved in the database on exit
         root.geometry(self.db.get_setting('geometry_main') or '1500x900')
         root.bind('<Configure>', lambda e: self._remember(root, 'main', e))
@@ -354,6 +359,8 @@ class SpirometerApp:
             return
         self.save_geometries()
         self.db.close()
+        for d in self.temp_dirs:
+            shutil.rmtree(d, ignore_errors=True)
         self.root.destroy()
 
     # ── window positions ────────────────────────────────────────────────────
@@ -803,23 +810,49 @@ class SpirometerApp:
 
     def email_settings(self):
         values = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
+        values['method'] = self._mail_method()
         values['port'] = values['port'] or '465'
         values['security'] = values['security'] or 'ssl'
-        form = FormDialog(self.root, 'E-mail settings (SMTP)', [
+        form = FormDialog(self.root, 'E-mail settings', [
+            ('method', 'Sending', MAIL_METHODS),
             ('host', 'SMTP server', None), ('port', 'Port', None),
             ('security', 'Security', ['ssl', 'starttls']), ('user', 'Login (user)', None),
             ('sender', 'Sender address', None)], values,
-            note='The password is not stored; it is asked for when sending.',
+            note='mapi: the report opens as a new message in your mail program (Outlook, '
+                 'Thunderbird, ...),\nthe SMTP fields are not needed. smtp: sent directly; '
+                 'the password is not stored,\nit is asked for when sending.',
             validate=validate_smtp)
         if form.result:
             for k in SMTP_KEYS:
                 self.db.set_setting(f'smtp_{k}', form.result[k].strip())
+
+    def _email_mapi(self, patient):
+        """New message with the PDF in the default mail program; the user sends it there."""
+        tmp = Path(tempfile.mkdtemp(prefix='spirometry-'))
+        name = patient['name'].replace(' ', '_')
+        pdf = tmp / f'spirometry-{name}-{datetime.now():%Y%m%d}.pdf'
+        self._write_pdf(patient, pdf)
+        # the mail program may read the attachment after the call returns: deleted on exit
+        self.temp_dirs.append(tmp)
+        self.status_var.set('Opening the mail program...')
+        sent = rep.send_mapi(patient['email'] or '', f'Spirometry report - {patient["name"]}',
+                             'Please find the spirometry report attached.', [pdf],
+                             self.root.winfo_id())
+        self.status_var.set('Report handed over to the mail program' if sent
+                            else 'E-mail cancelled')
+
+    def _mail_method(self) -> str:
+        method = self.db.get_setting('smtp_method')
+        return method if method in MAIL_METHODS else MAIL_METHODS[0]
 
     def email_report(self):
         patient = self._report_scope()
         if patient is None:
             return
         settings = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
+        if self._mail_method() == 'mapi':
+            self._email_mapi(patient)
+            return
         if not settings['host'] or not settings['port']:
             messagebox.showinfo('E-mail', 'Fill in Report > E-mail settings first.')
             return
@@ -1064,6 +1097,8 @@ class PatientsDialog:
 
 def validate_smtp(d) -> str:
     """Error message for invalid e-mail settings, '' when valid."""
+    if d.get('method') == 'mapi':
+        return ''  # the mail program has its own settings
     if not d['host'] or ' ' in d['host']:
         return 'SMTP server: enter a host name such as smtp.gmail.com.'
     if not d['port'].isdigit() or not 1 <= int(d['port']) <= 65535:

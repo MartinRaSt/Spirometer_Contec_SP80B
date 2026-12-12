@@ -9,8 +9,8 @@
 
   ── Naměřené hodnoty ──────────────────────────────────
   FVC            : 8.747 L
-  FEV₁           : 3.394 L
-  FEV₁/FVC       : 38.8 %
+  FEV₁           : 3.523 L
+  FEV₁/FVC       : 40.3 %
   PEF            : 5.307 L/s
   FEF₂₅          : 2.402 L/s
   FEF₅₀          : 2.651 L/s
@@ -19,11 +19,11 @@
   Délka záznamu  : 5.38 s
 
   Predikované hodnoty  (věk=40 let, výška=180 cm, muž)
-  Rovnice        pred FVC    % FVC   pred FEV1    % FEV1
-  ------------  ---------  -------  ----------  --------
-  Knudson           5.23L   167.3%               5.32L    63.8%  ↓ <80%
-  ECCS              4.99L   175.4%               4.09L    83.0%
-  NHANES/USA        5.44L   160.7%               4.32L    78.5%  ↓ <80%
+  Rovnice        pred FVC    % FVC           pred FEV1    % FEV1
+  ------------  ---------  -------          ----------  --------
+  Knudson           5.22L   167.6%               4.29L    82.2%
+  ECCS              4.99L   175.4%               4.09L    86.1%
+  NHANES/USA        5.44L   160.7%               4.32L    81.5%
 
   CSV uloženo: examples\sample.csv  (641 řádků)
 

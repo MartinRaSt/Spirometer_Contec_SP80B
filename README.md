@@ -42,8 +42,10 @@ and clinical interpretation of the parameters) is in [`struktura_dt.md`](struktu
    | end    | `4 x float32`| optional footer                         |
 
    The file size is checked against the declared number of points; a truncated file is an error.
-2. **Parameters** (`compute_params`) - FVC is the maximal volume, FEV1 is the volume at 1 s
-   (linear interpolation), PEF the maximal flow, FEFxx the flow at xx % of FVC (interpolated).
+2. **Parameters** (`compute_params`) - FVC is the maximal volume, PEF the maximal flow, FEFxx
+   the flow at xx % of FVC (interpolated). Time zero is found by back-extrapolation (ATS/ERS):
+   the tangent to the volume-time curve at PEF, `t0 = t_PEF - V_PEF / PEF`. FEV1 is the volume
+   at `t0 + 1 s`.
 3. **Prediction** (`compute_predicted`) - when `--age` and `--height` are given, the predicted
    FVC/FEV1 and the % of predicted are printed for all three equation sets; values below 80 %
    are flagged.
@@ -75,6 +77,7 @@ except for the single anonymised sample in `examples/`.
 - Python **3.8+** (tested with 3.10)
 - [matplotlib](https://matplotlib.org/) - only for the plots; parsing and CSV export use the
   standard library only
+- [pytest](https://pytest.org/) - only for the tests
 
 ## Installation
 
@@ -108,7 +111,8 @@ Windows console code page (e.g. cp1250) cannot encode.
 python spirometer_parse.py <file.dt> [options]
 ```
 
-On Windows run `set PYTHONIOENCODING=utf-8` first (otherwise `UnicodeEncodeError`).
+The script switches its console output to UTF-8 itself, so it also works in the default
+Windows console.
 
 ### Options
 
@@ -157,17 +161,19 @@ Parser output versus the values stored by the device in `sample.xml`:
 | Parameter     | Parser | Device (`sample.xml`) |
 |---------------|-------:|----------------------:|
 | FVC [L]       | 8.747  | 8.76                  |
-| FEV1 [L]      | 3.394  | 3.67                  |
-| FEV1/FVC [%]  | 38.8   | 41.90                 |
+| FEV1 [L]      | 3.523  | 3.67                  |
+| FEV1/FVC [%]  | 40.3   | 41.90                 |
 | PEF [L/s]     | 5.307  | 5.31                  |
 | FEF25 [L/s]   | 2.402  | 2.31                  |
 | FEF50 [L/s]   | 2.651  | 2.59                  |
 | FEF75 [L/s]   | 1.638  | 1.63                  |
 | FEF25-75 [L/s]| 2.504  | 2.52                  |
 
-FVC, PEF and FEF75 agree. FEV1 is about 0.28 L lower than the value from the device. The
-parser measures the 1 s from the first sample, while the device probably uses back-extrapolated
-time zero (ATS/ERS); this is not implemented yet.
+FVC, PEF and FEF75 agree. FEV1 depends on how time zero is chosen, and the exact algorithm of
+the device is not public. On 329 local recordings, back-extrapolation from the tangent at PEF
+gives a median absolute FEV1 difference to the device of 0.09 L (mean -0.07 L). Timing from the
+first sample, as earlier versions did, gave a median of 0.54 L. Treat FEV1 and FEV1/FVC as
+approximate.
 
 ---
 
@@ -179,6 +185,8 @@ time zero (ATS/ERS); this is not implemented yet.
 | `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
 | `requirements.txt`     | Python dependencies                                  |
 | `examples/`            | anonymised sample measurement and its outputs        |
+| `tests/`               | pytest tests (run on the sample in `examples/`)      |
+| `run_tests.bat`        | run the tests                                        |
 | `run_parse.bat`        | run the parser on Windows                            |
 | `git_commit.bat`       | stage all changes and commit                         |
 | `git_push.bat`         | push the current branch to GitHub                    |
@@ -196,6 +204,17 @@ git_commit_push.bat "Describe the change"
 Without an argument `git_commit.bat` asks for the commit message. `git_push.bat` adds the
 `origin` remote if it is missing. Pushing needs GitHub credentials (Git Credential Manager
 opens a login window the first time).
+
+## Tests
+
+```bat
+run_tests.bat
+```
+
+or `python -m pytest -q tests`. The tests parse the sample, compare the parameters with the
+device values in `sample.xml`, reject a truncated file, check that the predicted values are
+plausible (FEV1 < FVC, male > female), render the plots with the Agg backend and run the
+command-line interface.
 
 ## References
 

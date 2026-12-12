@@ -180,14 +180,17 @@ CONTEC SP80B / Spirometer Lite nabízí tři sady.
 
 Rovnice (muž):
 ```
-FVC  =  0.1043 × Ht_cm − 0.0260 × věk − 12.507
-FEV1 =  0.0891 × Ht_cm − 0.0269 × věk −  9.646
+FVC  =  0.0844 × Ht_cm − 0.0298 × věk − 8.782
+FEV1 =  0.0665 × Ht_cm − 0.0292 × věk − 6.515
 ```
 Rovnice (žena):
 ```
-FVC  =  0.0862 × Ht_cm − 0.0183 × věk −  8.782
-FEV1 =  0.0600 × Ht_cm − 0.0218 × věk −  4.654
+FVC  =  0.0444 × Ht_cm − 0.0169 × věk − 3.195
+FEV1 =  0.0332 × Ht_cm − 0.0190 × věk − 1.821
 ```
+
+(Oprava 2026-12-12: dřívější koeficienty v této sekci i v kódu byly chybné,
+dávaly např. FEV1 > FVC a vyšší predikci pro ženy než pro muže.)
 
 **Vlastnosti a omezení:**
 - Jednoduchá lineární regrese — výpočetně nejjednodušší.
@@ -269,11 +272,11 @@ Mexičtí Američané:  × 0.93
 
 ### Srovnání sad pro typického pacienta
 
-Muž, 45 let, 178 cm (ilustrativní hodnoty):
+Muž, 45 let, 178 cm (spočteno funkcí `compute_predicted` ve `spirometer_parse.py`):
 
 | Rovnice    | pred. FVC | pred. FEV1 | Poznámka                           |
 |------------|-----------|------------|------------------------------------|
-| Knudson    | ~4.89 L   | ~5.00 L    | Nejvyšší predikce → nejpřísnější   |
+| Knudson    | ~4.90 L   | ~4.01 L    | Lineární, nejstarší                |
 | ECCS       | ~4.74 L   | ~3.86 L    | Střední predikce, evropská norma   |
 | NHANES/USA | ~5.20 L   | ~4.09 L    | Polynomiální, nejmodernější z těchto tří |
 

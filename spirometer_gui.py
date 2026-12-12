@@ -1,60 +1,52 @@
 #!/usr/bin/env python3
 """
-Spirometer CONTEC SP80B - GUI browser for .dt measurements.
+Spirometer CONTEC SP80B - GUI.
 
-Select a folder; all .dt files below it are listed. Selecting a file (mouse or
-arrow keys) shows the Flow-Volume / Volume-Time plots and a table with the
-parser values, the device values from the matching .xml file and, when age and
-height are entered, the predicted values.
+Measurements and patients are kept in an SQLite database (spirometer_db.py).
+Download from the device or import .dt folders, select measurements (Ctrl/Shift
+for several) and assign them to a patient, view a measurement or the
+longitudinal trend of a patient, create a PDF report and send it by e-mail,
+back up and restore the database, erase the device memory.
 
 Usage:
-    python spirometer_gui.py [folder]
+    python spirometer_gui.py [--db spirometer.db]
 """
 
+import argparse
 import queue
-import sys
+import tempfile
 import threading
 import tkinter as tk
-import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
 import spirometer_parse as sp
+import spirometer_report as rep
+from spirometer_db import Database
 
-# (label, unit, key in compute_params, name in device xml)
+DEFAULT_DB = Path(__file__).resolve().with_name('spirometer.db')
+
+# (label, unit, key in compute_params, database column)
 ROWS = [
-    ('FVC', 'L', 'fvc', 'FVC'),
-    ('FEV1', 'L', 'fev1', 'FEV1'),
-    ('FEV1/FVC', '%', 'fev1_fvc_pct', 'FEV1/FVC'),
-    ('PEF', 'L/s', 'pef', 'PEF'),
-    ('FEF25', 'L/s', 'fef25', 'FEF25'),
-    ('FEF50', 'L/s', 'fef50', 'FEF50'),
-    ('FEF75', 'L/s', 'fef75', 'FEF75'),
-    ('FEF25-75', 'L/s', 'fef2575', 'FEF2575'),
+    ('FVC', 'L', 'fvc', 'fvc'),
+    ('FEV1', 'L', 'fev1', 'fev1'),
+    ('FEV1/FVC', '%', 'fev1_fvc_pct', 'fev1_fvc'),
+    ('PEF', 'L/s', 'pef', 'pef'),
+    ('FEF25', 'L/s', 'fef25', 'fef25'),
+    ('FEF50', 'L/s', 'fef50', 'fef50'),
+    ('FEF75', 'L/s', 'fef75', 'fef75'),
+    ('FEF25-75', 'L/s', 'fef2575', 'fef2575'),
 ]
 FIGURE_WIDTH_IN = 15  # same width as the stand-alone plot in spirometer_parse.plot
+LONG_WIDTH_IN = 11.69  # longitudinal figure laid out as the A4 landscape page of the report
 EQUATIONS = {'NHANES III': 'nhanes', 'ECCS 1993': 'eccs', 'Knudson 1983': 'knudson'}
-
-
-def read_device_xml(dt_path: Path) -> dict:
-    """Return {name: value} from the .xml stored next to the .dt file ({} if missing)."""
-    xml_path = dt_path.with_suffix('.xml')
-    if not xml_path.exists():
-        return {}
-    root = ET.parse(xml_path).getroot()
-    out = {}
-    for p in root.iter('param'):
-        name, value = p.findtext('name'), p.findtext('value')
-        try:
-            out[name] = float(value)
-        except (TypeError, ValueError):
-            pass
-    out['_testtime'] = root.findtext('baseinfo/testtime') or ''
-    return out
+SHOW_ALL, SHOW_UNASSIGNED = 'All measurements', 'Unassigned'
+SMTP_KEYS = ('host', 'port', 'security', 'user', 'sender')
 
 
 def fmt(value, digits=2) -> str:
@@ -62,57 +54,49 @@ def fmt(value, digits=2) -> str:
 
 
 class SpirometerApp:
-    def __init__(self, root: tk.Tk, folder: str = None):
+    def __init__(self, root: tk.Tk, db_path=DEFAULT_DB):
         self.root = root
-        self.folder = None
-        self.files = []
-        root.title('Spirometer CONTEC SP80B - viewer')
+        self.db_path = Path(db_path)
+        self.db = Database(self.db_path)
+        self.rows = []
+        self.busy = False
+        root.title(f'Spirometer CONTEC SP80B - {self.db_path.name}')
         root.geometry('1500x900')
-        # row height follows the font, otherwise rows overlap on scaled (HiDPI) displays
         line = tkfont.nametofont('TkDefaultFont').metrics('linespace')
         ttk.Style(root).configure('Treeview', rowheight=int(line * 1.3))
+        self._menu()
 
-        # Top bar: folder + patient data for predicted values
         top = ttk.Frame(root, padding=4)
         top.pack(side=tk.TOP, fill=tk.X)
-        ttk.Button(top, text='Open folder...', command=self.choose_folder).pack(side=tk.LEFT)
-        self.download_btn = ttk.Button(top, text='Download from device...',
-                                       command=self.download_from_device)
-        self.download_btn.pack(side=tk.LEFT, padx=(4, 0))
-        self.folder_var = tk.StringVar(value='(no folder)')
-        ttk.Label(top, textvariable=self.folder_var).pack(side=tk.LEFT, padx=8)
-
+        ttk.Label(top, text='Show').pack(side=tk.LEFT)
+        self.show_var = tk.StringVar(value=SHOW_ALL)
+        self.show_box = ttk.Combobox(top, textvariable=self.show_var, width=30, state='readonly')
+        self.show_box.pack(side=tk.LEFT, padx=4)
+        self.show_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        ttk.Button(top, text='Assign to patient...', command=self.assign_dialog).pack(side=tk.LEFT)
+        ttk.Button(top, text='Unassign', command=self.unassign).pack(side=tk.LEFT, padx=4)
+        ttk.Button(top, text='Patients...', command=self.patients_dialog).pack(side=tk.LEFT)
         self.eq_var = tk.StringVar(value='NHANES III')
-        self.eth_var = tk.StringVar(value='white')
-        self.sex_var = tk.StringVar(value='male')
-        self.height_var = tk.StringVar()
-        self.age_var = tk.StringVar()
-        for label, widget in reversed([
-            ('Age', ttk.Entry(top, textvariable=self.age_var, width=5)),
-            ('Height cm', ttk.Entry(top, textvariable=self.height_var, width=5)),
-            ('Sex', ttk.Combobox(top, textvariable=self.sex_var, values=['male', 'female'],
-                                 width=7, state='readonly')),
-            ('Equation', ttk.Combobox(top, textvariable=self.eq_var, values=list(EQUATIONS),
-                                      width=12, state='readonly')),
-            ('Ethnicity', ttk.Combobox(top, textvariable=self.eth_var,
-                                       values=['white', 'black', 'mexican'],
-                                       width=8, state='readonly')),
-        ]):
-            widget.pack(side=tk.RIGHT, padx=(0, 8))
-            ttk.Label(top, text=label).pack(side=tk.RIGHT, padx=(4, 2))
-        for var in (self.eq_var, self.eth_var, self.sex_var, self.height_var, self.age_var):
-            var.trace_add('write', lambda *_: self.show_selected())
+        eq = ttk.Combobox(top, textvariable=self.eq_var, values=list(EQUATIONS), width=12,
+                          state='readonly')
+        eq.pack(side=tk.RIGHT)
+        eq.bind('<<ComboboxSelected>>', lambda e: (self.show_selected(), self.draw_longitudinal()))
+        ttk.Label(top, text='Predicted values').pack(side=tk.RIGHT, padx=4)
 
-        # Left: file list, right: plots + table
         paned = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
 
         left = ttk.Frame(paned)
-        self.tree = ttk.Treeview(left, columns=('file',), show='tree headings', selectmode='browse')
-        self.tree.heading('#0', text='Measurement')
-        self.tree.heading('file', text='File')
-        self.tree.column('#0', width=200)
-        self.tree.column('file', width=150)
+        cols = ('fvc', 'fev1', 'ratio', 'patient')
+        self.tree = ttk.Treeview(left, columns=cols, show='tree headings', selectmode='extended')
+        self.tree.heading('#0', text='Date')
+        font = tkfont.nametofont('TkDefaultFont')
+        self.tree.column('#0', width=font.measure('0000-00-00 00:00') + 30)  # + tree indent
+        for c, t, w in zip(cols, ('FVC', 'FEV1', 'FEV1/FVC', 'Patient'),
+                           (font.measure(x) for x in ('00.00 ', '00.00 ', 'FEV1/FVC ',
+                                                      'Patient name'))):
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=w, anchor=tk.E if c != 'patient' else tk.W)
         sb = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -120,156 +104,514 @@ class SpirometerApp:
         self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
         paned.add(left, weight=1)
 
-        right = ttk.Frame(paned)
-        # small requested size: the canvas only takes the space left after the table
-        self.figure = Figure(figsize=(6, 3))
-        self.canvas = FigureCanvasTkAgg(self.figure, master=right)
-        NavigationToolbar2Tk(self.canvas, right).update()
+        self.tabs = ttk.Notebook(paned)
+        paned.add(self.tabs, weight=4)
 
-        cols = ('unit', 'parser', 'device', 'diff', 'pred', 'pct')
-        self.table = ttk.Treeview(right, columns=cols, show='tree headings', height=len(ROWS))
+        # measurement tab: plots + values table
+        mtab = ttk.Frame(self.tabs)
+        self.tabs.add(mtab, text='Measurement')
+        self.figure = Figure(figsize=(6, 3))  # small: the canvas only takes the space left
+        self.canvas = FigureCanvasTkAgg(self.figure, master=mtab)
+        NavigationToolbar2Tk(self.canvas, mtab).update()
+        tcols = ('unit', 'parser', 'device', 'diff', 'pred', 'pct')
+        self.table = ttk.Treeview(mtab, columns=tcols, show='tree headings', height=len(ROWS))
         self.table.heading('#0', text='Parameter')
-        for c, t in zip(cols, ('Unit', 'Parser', 'Device (xml)', 'Parser - device',
-                               'Predicted', '% predicted')):
+        for c, t in zip(tcols, ('Unit', 'From curve', 'Device', 'Curve - device',
+                                'Predicted', '% predicted')):
             self.table.heading(c, text=t)
             self.table.column(c, width=110, anchor=tk.E)
         self.table.column('#0', width=110)
         self.table.pack(side=tk.BOTTOM, fill=tk.X)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         # runs after matplotlib's own resize handler (add='+')
-        self.canvas.get_tk_widget().bind('<Configure>', self._scale_figure, add='+')
-        paned.add(right, weight=5)
+        self.canvas.get_tk_widget().bind(
+            '<Configure>', lambda e: self._scale_figure(e, self.figure, self.canvas,
+                                                        FIGURE_WIDTH_IN), add='+')
+
+        # longitudinal tab
+        ltab = ttk.Frame(self.tabs)
+        self.tabs.add(ltab, text='Longitudinal')
+        self.long_figure = Figure(figsize=(6, 4))
+        self.long_canvas = FigureCanvasTkAgg(self.long_figure, master=ltab)
+        NavigationToolbar2Tk(self.long_canvas, ltab).update()
+        self.long_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.long_canvas.get_tk_widget().bind(
+            '<Configure>', lambda e: self._scale_figure(e, self.long_figure, self.long_canvas,
+                                                        LONG_WIDTH_IN), add='+')
 
         self.status_var = tk.StringVar()
         ttk.Label(root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W).pack(
             side=tk.BOTTOM, fill=tk.X)
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.refresh()
 
-        if folder:
-            self.load_folder(folder)
+    def _menu(self):
+        bar = tk.Menu(self.root)
+        m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='Import .dt folder...', command=self.import_folder)
+        m.add_separator()
+        m.add_command(label='Backup database...', command=self.backup)
+        m.add_command(label='Restore database...', command=self.restore)
+        m.add_separator()
+        m.add_command(label='Exit', command=self.close)
+        bar.add_cascade(label='File', menu=m)
+        m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='Download to database', command=self.download)
+        m.add_separator()
+        m.add_command(label='Erase device memory...', command=self.erase_device)
+        bar.add_cascade(label='Device', menu=m)
+        m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='PDF report...', command=self.pdf_report)
+        m.add_command(label='E-mail report...', command=self.email_report)
+        m.add_command(label='E-mail settings...', command=self.email_settings)
+        bar.add_cascade(label='Report', menu=m)
+        self.root.config(menu=bar)
 
-    def _scale_figure(self, event):
-        # draw_figure is laid out for a 15 inch wide figure; keep that layout at any window size
-        w, h = event.width, event.height
-        if w < 50 or h < 50:
+    def close(self):
+        if self.busy and not messagebox.askyesno(
+                'Exit', 'Communication with the device is running. Exit anyway?'):
             return
-        dpi = w / FIGURE_WIDTH_IN
-        self.figure.set_dpi(dpi)
-        self.figure.set_size_inches(w / dpi, h / dpi, forward=False)
-        self.canvas.draw_idle()
+        self.db.close()
+        self.root.destroy()
 
-    # ── folder and file list ────────────────────────────────────────────────
+    # ── list ────────────────────────────────────────────────────────────────
 
-    def choose_folder(self):
-        folder = filedialog.askdirectory(title='Select folder with .dt files')
-        if folder:
-            self.load_folder(folder)
+    def current_patient(self):
+        """Patient row chosen in 'Show', or None for All / Unassigned."""
+        idx = self.show_box.current()
+        return self.patients[idx - 2] if idx >= 2 else None
 
-    def load_folder(self, folder: str):
-        self.folder = Path(folder)
-        self.files = sorted(self.folder.rglob('*.dt'))
-        self.folder_var.set(str(self.folder))
+    def refresh(self):
+        self.patients = self.db.patients()
+        names = [SHOW_ALL, SHOW_UNASSIGNED] + [f'{p["name"]} (#{p["id"]})' for p in self.patients]
+        self.show_box['values'] = names
+        if self.show_var.get() not in names:
+            self.show_var.set(SHOW_ALL)
+        patient = self.current_patient()
+        if patient is not None:
+            self.rows = self.db.measurements(patient_id=patient['id'])
+        else:
+            self.rows = self.db.measurements(unassigned=self.show_var.get() == SHOW_UNASSIGNED)
         self.tree.delete(*self.tree.get_children())
-        for i, f in enumerate(self.files):
-            rel = f.relative_to(self.folder)
-            label = ' / '.join(rel.parts[:-1]) or '.'
-            self.tree.insert('', tk.END, iid=str(i), text=label, values=(rel.name,))
-        self.status_var.set(f'{len(self.files)} .dt files in {self.folder}')
-        if self.files:
-            self.tree.selection_set('0')
-            self.tree.focus('0')
-            self.tree.focus_set()
+        for r in self.rows:
+            self.tree.insert('', tk.END, iid=str(r['id']), text=r['test_time'][:16],
+                             values=(fmt(r['fvc']), fmt(r['fev1']), fmt(r['fev1_fvc'], 1),
+                                     r['patient_name'] or ''))
+        self.status_var.set(f'{len(self.rows)} measurements   |   database {self.db_path}')
+        if self.rows:
+            last = str(self.rows[-1]['id'])
+            self.tree.selection_set(last)
+            self.tree.see(last)
         else:
             self.figure.clear()
             self.canvas.draw_idle()
             self.table.delete(*self.table.get_children())
+        self.draw_longitudinal()
 
-    # ── download from the device (USB) ──────────────────────────────────────
-
-    def download_from_device(self):
-        folder = filedialog.askdirectory(title='Folder for downloaded measurements '
-                                               '(existing records are kept)')
-        if not folder:
-            return
-        self.download_btn.state(['disabled'])
-        messages = queue.Queue()
-
-        def work():
-            import spirometer_usb
-            try:
-                new, total = spirometer_usb.download(Path(folder), progress=messages.put)
-                messages.put(('done', f'Downloaded {new} new of {total} records into {folder}'))
-            except Exception as exc:  # reported in the status bar
-                messages.put(('error', f'Download failed: {exc}'))
-
-        def poll():
-            while not messages.empty():
-                msg = messages.get()
-                if isinstance(msg, tuple):
-                    self.download_btn.state(['!disabled'])
-                    if msg[0] == 'done':
-                        self.load_folder(folder)
-                        messagebox.showinfo('Download', msg[1], parent=self.root)
-                    else:
-                        self.status_var.set(msg[1])
-                        messagebox.showerror('Download', msg[1], parent=self.root)
-                    return
-                self.status_var.set(msg)
-            self.root.after(100, poll)
-
-        threading.Thread(target=work, daemon=True).start()
-        poll()
+    def selected_ids(self) -> list:
+        return [int(i) for i in self.tree.selection()]
 
     # ── one measurement ─────────────────────────────────────────────────────
 
-    def _float(self, var):
-        try:
-            return float(var.get().replace(',', '.'))
-        except ValueError:
-            return None
+    @staticmethod
+    def _scale_figure(event, figure, canvas, width_in):
+        # the figures are laid out for a fixed width in inches; keep that layout at any size
+        w, h = event.width, event.height
+        if w < 50 or h < 50:
+            return
+        dpi = w / width_in
+        figure.set_dpi(dpi)
+        figure.set_size_inches(w / dpi, h / dpi, forward=False)
+        canvas.draw_idle()
 
     def show_selected(self):
-        sel = self.tree.selection()
-        if not sel:
+        ids = self.selected_ids()
+        if not ids:
             return
-        path = self.files[int(sel[0])]
+        r = self.db.measurement(ids[-1])
         try:
-            result = sp.parse_dt(str(path))
-            params = sp.compute_params(result['triplets'])
-            device = read_device_xml(path)
-        except Exception as exc:  # show the error, keep browsing other files
+            tr = sp.parse_dt_bytes(r['dt'])['triplets']
+            params = sp.compute_params(tr)
+        except Exception as exc:  # show the error, keep browsing
             self.figure.clear()
             self.canvas.draw_idle()
-            self.table.delete(*self.table.get_children())
-            self.status_var.set(f'ERROR {path}: {exc}')
+            self.status_var.set(f'ERROR in measurement {r["test_time"]}: {exc}')
             return
-
-        sp.draw_figure(self.figure, result['triplets'], params, str(path.relative_to(self.folder)))
+        sp.draw_figure(self.figure, tr, params, r['test_time'])
         self.canvas.draw_idle()
-
-        age, height = self._float(self.age_var), self._float(self.height_var)
-        pred = None
-        if age and height:
-            pred = sp.compute_predicted(age, height, self.sex_var.get() == 'male',
-                                        EQUATIONS[self.eq_var.get()], self.eth_var.get())
-
+        patient = self.db.patient(r['patient_id']) if r['patient_id'] else None
+        pred = rep.predicted(patient, r, EQUATIONS[self.eq_var.get()])
         self.table.delete(*self.table.get_children())
-        for label, unit, key, xml_name in ROWS:
-            val, dev = params.get(key), device.get(xml_name)
+        for label, unit, key, col in ROWS:
+            val, dev = params.get(key), r[col]
             diff = val - dev if val is not None and dev is not None else None
             p = pred.get(key) if pred else None
             pct = val / p * 100 if p and val is not None else None
             self.table.insert('', tk.END, text=label, values=(
                 unit, fmt(val, 3), fmt(dev), fmt(diff, 3), fmt(p), fmt(pct, 1)))
+        who = patient['name'] if patient is not None else 'unassigned'
+        hint = '' if pred or patient is None else '   (predicted values need birth date, sex, height)'
+        self.status_var.set(f'{r["test_time"]}   |   {who}   |   {len(ids)} selected   |   '
+                            f'{len(tr)} points{hint}')
 
-        when = device.get('_testtime') or '-'
-        self.status_var.set(f'{path}   |   {result["n_points"]} points   |   '
-                            f'device test time: {when}   |   '
-                            f'{int(sel[0]) + 1}/{len(self.files)}')
+    def draw_longitudinal(self):
+        rep.draw_longitudinal(self.long_figure, self.rows, self.current_patient(),
+                              EQUATIONS[self.eq_var.get()])
+        self.long_canvas.draw_idle()
+
+    # ── patients ────────────────────────────────────────────────────────────
+
+    def assign_dialog(self):
+        ids = self.selected_ids()
+        if not ids:
+            messagebox.showinfo('Assign', 'Select measurements first (Ctrl/Shift for several).')
+            return
+        if not self.patients:
+            messagebox.showinfo('Assign', 'No patients yet; add one in Patients...')
+            return
+        win = tk.Toplevel(self.root)
+        win.title('Assign to patient')
+        win.transient(self.root)
+        ttk.Label(win, text=f'Assign {len(ids)} measurement(s) to:', padding=8).pack()
+        var = tk.StringVar()
+        names = [f'{p["name"]} (#{p["id"]})' for p in self.patients]
+        box = ttk.Combobox(win, textvariable=var, values=names, state='readonly', width=40)
+        box.pack(padx=8)
+        box.current(0)
+
+        def ok():
+            self.db.assign(ids, self.patients[box.current()]['id'])
+            win.destroy()
+            self.refresh()
+            self.status_var.set(f'{len(ids)} measurement(s) assigned to {var.get()}')
+        ttk.Button(win, text='Assign', command=ok).pack(pady=8)
+        win.grab_set()
+
+    def unassign(self):
+        ids = self.selected_ids()
+        if ids and messagebox.askyesno('Unassign', f'Remove the patient from {len(ids)} '
+                                                   'measurement(s)?'):
+            self.db.assign(ids, None)
+            self.refresh()
+
+    def patients_dialog(self):
+        PatientsDialog(self)
+
+    # ── import / device ─────────────────────────────────────────────────────
+
+    def import_folder(self):
+        folder = filedialog.askdirectory(title='Folder with .dt files (and .xml)')
+        if folder:
+            new, total = self.db.import_folder(Path(folder))
+            self.refresh()
+            messagebox.showinfo('Import', f'{new} new of {total} .dt files imported.')
+
+    def _in_thread(self, work, done):
+        """Run work(db, progress) in a thread with its own database connection."""
+        if self.busy:
+            messagebox.showinfo('Busy', 'Communication with the device is running.')
+            return
+        self.busy = True
+        messages = queue.Queue()
+
+        def run():
+            db = Database(self.db_path)
+            try:
+                messages.put(('ok', work(db, messages.put)))
+            except Exception as exc:
+                messages.put(('error', exc))
+            finally:
+                db.close()
+
+        def poll():
+            while not messages.empty():
+                msg = messages.get()
+                if isinstance(msg, tuple):
+                    self.busy = False
+                    if msg[0] == 'ok':
+                        done(msg[1])
+                    else:
+                        self.status_var.set(f'Error: {msg[1]}')
+                        messagebox.showerror('Device', str(msg[1]), parent=self.root)
+                    return
+                self.status_var.set(msg)
+            self.root.after(100, poll)
+
+        threading.Thread(target=run, daemon=True).start()
+        poll()
+
+    def download(self):
+        import spirometer_usb
+
+        def done(result):
+            new, total = result
+            self.refresh()
+            messagebox.showinfo('Download', f'{new} new of {total} measurements saved '
+                                            'in the database.', parent=self.root)
+        self._in_thread(spirometer_usb.download_to_db, done)
+
+    def erase_device(self):
+        import spirometer_usb
+        if not messagebox.askyesno(
+                'Erase device memory',
+                'All measurements are first downloaded into the database, then the WHOLE '
+                'memory of the spirometer is erased.\n\nContinue?', icon='warning'):
+            return
+
+        def downloaded(result):
+            new, total = result
+            self.refresh()
+            if total == 0:
+                messagebox.showinfo('Erase', 'The device holds no measurements.')
+                return
+            if not messagebox.askyesno(
+                    'Erase device memory - confirmation 1 of 2',
+                    f'All {total} measurements of the device are in the database '
+                    f'({new} were new).\n\nErase all {total} measurements in the device? '
+                    'This cannot be undone.', icon='warning', default='no'):
+                return
+            word = simpledialog.askstring('Erase device memory - confirmation 2 of 2',
+                                          'Type DELETE to erase the device memory:',
+                                          parent=self.root)
+            if word != 'DELETE':
+                messagebox.showinfo('Erase', 'Not confirmed; nothing was erased.')
+                return
+            self._in_thread(lambda db, progress: spirometer_usb.erase_device(db, total),
+                            lambda _: messagebox.showinfo(
+                                'Erase', f'The device memory was erased ({total} measurements; '
+                                         'all are kept in the database).', parent=self.root))
+        self._in_thread(spirometer_usb.download_to_db, downloaded)
+
+    # ── backup / restore ────────────────────────────────────────────────────
+
+    def backup(self):
+        target = filedialog.asksaveasfilename(
+            title='Backup database', defaultextension='.db',
+            initialfile=f'spirometer-backup-{datetime.now():%Y%m%d-%H%M}.db',
+            filetypes=[('SQLite database', '*.db')])
+        if target:
+            self.db.backup(Path(target))
+            messagebox.showinfo('Backup', f'Database saved to\n{target}')
+
+    def restore(self):
+        source = filedialog.askopenfilename(title='Restore database from backup',
+                                            filetypes=[('SQLite database', '*.db')])
+        if not source or not messagebox.askyesno(
+                'Restore', 'Replace the current database by the backup?\n\nThe current '
+                           'database is saved first next to it.', icon='warning'):
+            return
+        try:
+            safety = self.db.restore(Path(source))
+        except ValueError as exc:
+            messagebox.showerror('Restore', f'Backup not restored: {exc}')
+            return
+        self.show_var.set(SHOW_ALL)
+        self.refresh()
+        messagebox.showinfo('Restore', f'Database restored.\nPrevious content saved to\n{safety}')
+
+    # ── report ──────────────────────────────────────────────────────────────
+
+    def _report_scope(self):
+        patient = self.current_patient()
+        if patient is None:
+            messagebox.showinfo('Report', 'Choose a patient in "Show" first.')
+        return patient
+
+    def _write_pdf(self, patient, path):
+        rep.build_pdf(path, patient, self.rows, self.selected_ids(), EQUATIONS[self.eq_var.get()])
+
+    def pdf_report(self):
+        patient = self._report_scope()
+        if patient is None:
+            return
+        path = filedialog.asksaveasfilename(
+            title='PDF report', defaultextension='.pdf',
+            initialfile=f'spirometry-{patient["name"].replace(" ", "_")}-{datetime.now():%Y%m%d}.pdf',
+            filetypes=[('PDF', '*.pdf')])
+        if path:
+            self._write_pdf(patient, path)
+            messagebox.showinfo('Report', f'Report saved to\n{path}\n\nSelected measurements '
+                                          f'have a detail page ({len(self.selected_ids())}).')
+
+    def email_settings(self):
+        values = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
+        values['port'] = values['port'] or '465'
+        values['security'] = values['security'] or 'ssl'
+        form = FormDialog(self.root, 'E-mail settings (SMTP)', [
+            ('host', 'SMTP server', None), ('port', 'Port', None),
+            ('security', 'Security', ['ssl', 'starttls']), ('user', 'Login (user)', None),
+            ('sender', 'Sender address', None)], values,
+            note='The password is not stored; it is asked for when sending.')
+        if form.result:
+            for k in SMTP_KEYS:
+                self.db.set_setting(f'smtp_{k}', form.result[k].strip())
+
+    def email_report(self):
+        patient = self._report_scope()
+        if patient is None:
+            return
+        settings = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
+        if not settings['host'] or not settings['port']:
+            messagebox.showinfo('E-mail', 'Fill in Report > E-mail settings first.')
+            return
+        form = FormDialog(self.root, 'E-mail report', [
+            ('to', 'To', None), ('subject', 'Subject', None), ('body', 'Text', None)],
+            {'to': patient['email'] or '', 'subject': f'Spirometry report - {patient["name"]}',
+             'body': 'Please find the spirometry report attached.'})
+        if not form.result or not form.result['to'].strip():
+            return
+        password = simpledialog.askstring('E-mail', f'Password for {settings["user"]}:',
+                                          show='*', parent=self.root) if settings['user'] else ''
+        if password is None:
+            return
+        pdf = Path(tempfile.mkdtemp()) / f'spirometry-{datetime.now():%Y%m%d}.pdf'
+        self._write_pdf(patient, pdf)
+        f = form.result
+
+        def send(db, progress):
+            progress('Sending e-mail...')
+            rep.send_email(settings, password, f['to'].strip(), f['subject'], f['body'], pdf)
+
+        def done(_):
+            pdf.unlink(missing_ok=True)
+            self.status_var.set(f'Report sent to {f["to"]}')
+            messagebox.showinfo('E-mail', f'Report sent to {f["to"]}.', parent=self.root)
+        self._in_thread(send, done)
+
+
+class FormDialog:
+    """Modal form; result = {key: text} or None when cancelled."""
+
+    def __init__(self, parent, title, fields, values, note=''):
+        self.result = None
+        win = tk.Toplevel(parent)
+        win.title(title)
+        win.transient(parent)
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill=tk.BOTH, expand=True)
+        self.vars = {}
+        for i, (key, label, choices) in enumerate(fields):
+            ttk.Label(frm, text=label).grid(row=i, column=0, sticky=tk.W, pady=2)
+            var = tk.StringVar(value=values.get(key) or '')
+            w = (ttk.Combobox(frm, textvariable=var, values=choices, state='readonly', width=40)
+                 if choices else ttk.Entry(frm, textvariable=var, width=43))
+            w.grid(row=i, column=1, sticky=tk.EW, pady=2)
+            self.vars[key] = var
+        if note:
+            ttk.Label(frm, text=note, foreground='#555').grid(row=len(fields), column=0,
+                                                              columnspan=2, sticky=tk.W)
+
+        def ok():
+            self.result = {k: v.get() for k, v in self.vars.items()}
+            win.destroy()
+        btn = ttk.Frame(frm)
+        btn.grid(row=len(fields) + 1, column=0, columnspan=2, pady=(8, 0))
+        ttk.Button(btn, text='OK', command=ok).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn, text='Cancel', command=win.destroy).pack(side=tk.LEFT)
+        win.grab_set()
+        parent.wait_window(win)
+
+
+class PatientsDialog:
+    FIELDS = [('name', 'Name *', None), ('birth_date', 'Birth date (YYYY-MM-DD)', None),
+              ('sex', 'Sex', ['', 'male', 'female']), ('height_cm', 'Height (cm)', None),
+              ('ethnicity', 'Ethnicity (NHANES)', ['white', 'black', 'mexican']),
+              ('email', 'E-mail', None), ('note', 'Note', None)]
+
+    def __init__(self, app: SpirometerApp):
+        self.app = app
+        self.win = win = tk.Toplevel(app.root)
+        win.title('Patients')
+        win.transient(app.root)
+        win.geometry('760x420')
+        self.list = ttk.Treeview(win, columns=('birth', 'n'), show='tree headings',
+                                 selectmode='browse')
+        self.list.heading('#0', text='Name')
+        self.list.heading('birth', text='Birth date')
+        self.list.heading('n', text='Measurements')
+        self.list.column('n', width=90, anchor=tk.E)
+        self.list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=8)
+        self.list.bind('<<TreeviewSelect>>', lambda e: self.load())
+        form = ttk.Frame(win, padding=8)
+        form.pack(side=tk.RIGHT, fill=tk.Y)
+        self.vars = {}
+        for i, (key, label, choices) in enumerate(self.FIELDS):
+            ttk.Label(form, text=label).grid(row=i, column=0, sticky=tk.W, pady=2)
+            var = tk.StringVar()
+            w = (ttk.Combobox(form, textvariable=var, values=choices, state='readonly', width=24)
+                 if choices else ttk.Entry(form, textvariable=var, width=27))
+            w.grid(row=i, column=1, pady=2)
+            self.vars[key] = var
+        btn = ttk.Frame(form)
+        btn.grid(row=len(self.FIELDS), column=0, columnspan=2, pady=10)
+        ttk.Button(btn, text='New', command=self.new).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn, text='Save', command=self.save).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn, text='Delete', command=self.delete).pack(side=tk.LEFT, padx=2)
+        self.fill()
+        self.new()
+        win.grab_set()
+
+    def fill(self):
+        counts = {}
+        for r in self.app.db.measurements():
+            counts[r['patient_id']] = counts.get(r['patient_id'], 0) + 1
+        self.list.delete(*self.list.get_children())
+        for p in self.app.db.patients():
+            self.list.insert('', tk.END, iid=str(p['id']), text=p['name'],
+                             values=(p['birth_date'] or '', counts.get(p['id'], 0)))
+
+    def selected(self):
+        sel = self.list.selection()
+        return int(sel[0]) if sel else None
+
+    def load(self):
+        pid = self.selected()
+        if pid is None:
+            return
+        p = self.app.db.patient(pid)
+        for k, var in self.vars.items():
+            v = p[k]
+            var.set('' if v is None else (f'{v:g}' if isinstance(v, float) else str(v)))
+
+    def new(self):
+        self.list.selection_set(())
+        for k, var in self.vars.items():
+            var.set('white' if k == 'ethnicity' else '')
+
+    def save(self):
+        data = {k: v.get().strip() for k, v in self.vars.items()}
+        pid = self.selected()
+        try:
+            if pid is None:
+                pid = self.app.db.add_patient(**data)
+            else:
+                self.app.db.update_patient(pid, **data)
+        except ValueError as exc:
+            messagebox.showerror('Patient', f'Not saved: {exc}', parent=self.win)
+            return
+        self.fill()
+        self.list.selection_set(str(pid))
+        self.app.refresh()
+
+    def delete(self):
+        pid = self.selected()
+        if pid is None:
+            return
+        p = self.app.db.patient(pid)
+        if messagebox.askyesno('Delete patient', f'Delete patient {p["name"]}?\n\nTheir '
+                               'measurements are kept as unassigned.', parent=self.win):
+            self.app.db.delete_patient(pid)
+            self.fill()
+            self.new()
+            self.app.refresh()
 
 
 def main():
+    ap = argparse.ArgumentParser(description='Spirometer CONTEC SP80B GUI')
+    ap.add_argument('--db', default=str(DEFAULT_DB), help=f'database file (default {DEFAULT_DB})')
+    args = ap.parse_args()
     root = tk.Tk()
-    SpirometerApp(root, sys.argv[1] if len(sys.argv) > 1 else None)
+    SpirometerApp(root, args.db)
     root.mainloop()
 
 

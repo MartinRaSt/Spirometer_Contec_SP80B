@@ -22,3 +22,6 @@ __pycache__/
 
 # Default download folder of run_download.bat (personal health data)
 device_download/
+
+# Local database and its backups (personal health data)
+*.db

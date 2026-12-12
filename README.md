@@ -5,7 +5,9 @@ Tools for the **CONTEC SP80B** spirometer that work without the vendor software:
 - **download** all measurements from the device over USB (`spirometer_usb.py`),
 - **read** the binary `.dt` files written by the vendor **Spirometer Lite** software, export
   the curve to CSV and compute the spirometric parameters (`spirometer_parse.py`),
-- **browse** a folder of measurements with plots and values in a GUI (`spirometer_gui.py`).
+- **manage** patients and measurements in an SQLite database with a GUI: assign measurements
+  to patients, longitudinal analysis, PDF report, e-mail, backup / restore, erasing the
+  device memory (`spirometer_gui.py`, `spirometer_db.py`, `spirometer_report.py`).
 
 The `.dt` format has no public specification. Its structure was reverse-engineered from sample
 files; the full analysis (header layout, record layout, confidence levels, reference equations
@@ -31,7 +33,11 @@ and clinical interpretation of the parameters) is in [`struktura_dt.md`](struktu
 - Flow-Volume and Volume-Time plots with FEF markers (matplotlib).
 - Downloads all FVC measurements from the device over USB, including the curves, into the
   same `.dt` format (plus an `.xml` with the parameters computed by the device). Only read
-  commands are sent; commands that would erase the memory or change calibration are refused.
+  commands are sent; commands that change calibration, clock or patient data are refused.
+  Erasing the memory is a separate, guarded function (see *Erasing the device memory*).
+- SQLite database of patients and measurements, assignment of measurements to patients,
+  longitudinal analysis with trends, PDF report, e-mail, backup and restore, and erasing the
+  device memory after a check that everything is stored and two confirmations.
 
 ## How it works
 
@@ -111,27 +117,58 @@ run_parse.bat path\to\20250830082814.dt --age 35 --height 165 --female --no-plot
 `PYTHONIOENCODING=utf-8`, because the script prints Unicode characters that the default
 Windows console code page (e.g. cp1250) cannot encode.
 
-### GUI viewer
+### GUI
 
 ```bat
 run_gui.bat
-run_gui.bat D:\path\to\spirometer\data
+run_gui.bat --db D:\path\to\other.db
 ```
 
-or `python spirometer_gui.py [folder]`.
+or `python spirometer_gui.py [--db file]`. All data are kept in an SQLite database,
+`spirometer.db` next to the program by default (excluded from git: it holds personal health
+data).
 
-- **Open folder...** selects a folder; every `.dt` file below it (any depth) is listed on the
-  left, labelled by its sub-folders (patient / date / ...).
-- Selecting a file (mouse or arrow keys) shows the Flow-Volume and Volume-Time plots and a
-  table with the parser values, the device values from the `.xml` next to the file, and their
-  difference.
-- When **Age** and **Height** are filled in, the table also shows the predicted FVC and FEV1
-  and the % of predicted for the chosen **Sex**, **Equation** and **Ethnicity** (ethnicity
-  applies to NHANES only). The table updates as you type.
-- The matplotlib toolbar under the table zooms, pans and saves the plot as an image.
-- A file that cannot be read shows the error in the status bar; browsing continues.
+**Measurements and patients**
 
-The GUI uses tkinter (part of the standard Python installer) and matplotlib.
+- The list on the left shows the measurements; **Show** filters *All measurements*,
+  *Unassigned* or one patient. Select one or more (Ctrl / Shift + click).
+- **Assign to patient...** assigns the selected measurements to a patient, **Unassign**
+  removes the assignment.
+- **Patients...** lists the patients with the number of their measurements; add, edit and
+  delete (the measurements of a deleted patient are kept as unassigned). Name is required;
+  birth date (YYYY-MM-DD), sex and height are needed for predicted values.
+- Tab **Measurement**: Flow-Volume and Volume-Time plots of the last selected measurement and a
+  table with the values computed from the curve, the values computed by the device, their
+  difference and, for an assigned patient, the predicted values and % of predicted (age on
+  the day of the measurement; equation chosen in **Predicted values**).
+- Tab **Longitudinal**: FVC, FEV1, FEV1/FVC and PEF over time for the shown measurements -
+  every blow (light points), the best value of each day (line; largest FVC, FEV1 and PEF of
+  the day as ATS/ERS recommend for a session) and a least-squares trend with the change per
+  year (from 3 days on). FVC and FEV1 also show the predicted values of the patient.
+
+**Menu**
+
+| Menu | Item | What it does |
+|------|------|--------------|
+| File | Import .dt folder... | imports all `.dt` (+ `.xml`) files of a folder, e.g. from the vendor software |
+| File | Backup database... | saves a copy of the database (SQLite online backup, verified after writing) |
+| File | Restore database... | replaces the database by a backup; the backup is checked first and the current database is saved next to it as `spirometer.before-restore-<time>.db` |
+| Device | Download to database | downloads all measurements from the spirometer; existing ones are kept |
+| Device | Erase device memory... | see below |
+| Report | PDF report... | report of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements; longitudinal page; one page with plots for each selected measurement |
+| Report | E-mail report... | creates the same PDF and sends it by e-mail (recipient prefilled from the patient) |
+| Report | E-mail settings... | SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; stored in the database. The password is never stored; it is asked for when sending. For Gmail use an app password. |
+
+**Erasing the device memory**
+
+The device can only erase its whole memory. **Device > Erase device memory...**:
+
+1. asks for confirmation, then downloads all measurements into the database;
+2. shows how many measurements are in the device and asks again (confirmation 1 of 2);
+3. asks to type `DELETE` (confirmation 2 of 2);
+4. right before erasing checks again that the device holds the same number of measurements
+   and that every one of them is in the database; otherwise nothing is erased;
+5. erases and checks that the device is empty.
 
 ### Download from the device (USB)
 
@@ -139,20 +176,20 @@ Connect the spirometer with the USB cable and switch it on. The vendor software 
 needed and must not be running at the same time.
 
 ```bat
-run_download.bat                    rem into the folder device_download
-run_download.bat D:\spiro\data
-python spirometer_usb.py --list     rem only list the stored measurements
+run_download.bat                                   rem into spirometer.db (used by the GUI)
+python spirometer_usb.py --list                    rem only list the stored measurements
+python spirometer_usb.py --out D:\spiro\files      rem as .dt + .xml files instead
 ```
 
-or in the GUI: **Download from device...**, choose a folder; the downloaded measurements are
-shown when the download finishes.
+or in the GUI: **Device > Download to database**.
 
-- Every measurement is saved as `<folder>/<YYYY-MM-DD>/<YYYYMMDDhhmmss>.dt` + `.xml`.
-- Measurements already in the folder are kept, so it is safe to run it again after new
-  measurements; only new ones are added.
+- Measurements already stored are kept (they are identified by their test time), so it is
+  safe to run it again after new measurements; only new ones are added.
+- With `--out` every measurement is saved as `<folder>/<YYYY-MM-DD>/<YYYYMMDDhhmmss>.dt` +
+  `.xml`.
 - Downloading 152 measurements takes about 40 s.
-- The `.xml` contains the parameters computed by the device itself (FVC, FEV1, FEV1/FVC,
-  PEF, FEF25, FEF50, FEF75, FEF25-75); the GUI shows them in the column *Device (xml)*.
+- The device sends the parameters it computed itself (FVC, FEV1, FEV1/FVC, PEF, FEF25,
+  FEF50, FEF75, FEF25-75); the GUI shows them in the column *Device*.
 - The protocol is described in [`documentation/usb_protocol.md`](documentation/usb_protocol.md).
   The produced `.dt` files are byte-identical to the vendor ones except one header field of
   unknown meaning (`0x1C`), which is written as 0.
@@ -237,9 +274,11 @@ approximate.
 | File                   | Purpose                                              |
 |------------------------|------------------------------------------------------|
 | `spirometer_parse.py`  | the parser and command-line tool                     |
-| `spirometer_gui.py`    | GUI viewer: browse a folder, plots and values        |
+| `spirometer_gui.py`    | GUI: database of patients and measurements           |
+| `spirometer_db.py`     | SQLite storage, backup / restore                     |
+| `spirometer_report.py` | longitudinal analysis, PDF report, e-mail            |
 | `spirometer_usb.py`    | download measurements from the device over USB       |
-| `run_download.bat`     | download from the device on Windows                  |
+| `run_download.bat`     | download from the device into the database           |
 | `documentation/`       | USB protocol description                             |
 | `run_gui.bat`          | start the GUI on Windows                             |
 | `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
@@ -275,6 +314,8 @@ or `python -m pytest -q tests`. The tests parse the sample, compare the paramete
 device values in `sample.xml`, reject a truncated file, check that the predicted values are
 plausible (FEV1 < FVC, male > female), render the plots with the Agg backend, run the
 command-line interface and open the GUI on the `examples` folder (skipped without a display).
+The database, report and e-mail tests use temporary files and a fake SMTP server; the
+erase tests use a simulated device and check that nothing is sent when a safety check fails.
 The USB tests need no device: they check the packet checksums, that write and erase commands
 are refused, the 7-bit unpacking, the decoding of a recorded device header, and that the
 `.dt` writer rebuilds `examples/sample.dt` byte for byte.

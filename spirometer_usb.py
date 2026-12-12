@@ -3,12 +3,14 @@
 Download FVC measurements from a CONTEC SP80B spirometer over USB (HID),
 without the vendor software. Protocol notes: documentation/usb_protocol.md
 
-Only read commands are implemented; any other command is refused
-(the device also knows commands that erase its memory or change calibration).
+Requests go through build_packet, which allows read commands only. The single
+exception is Spirometer.erase_memory (command 0x93), which erases the whole device
+memory and refuses to run unless every stored record is already in the database.
 
 Usage:
     python spirometer_usb.py --list
-    python spirometer_usb.py --out device_download
+    python spirometer_usb.py --db spirometer.db       (into the database used by the GUI)
+    python spirometer_usb.py --out device_download    (as .dt + .xml files)
 """
 
 import argparse
@@ -173,6 +175,27 @@ class Spirometer:
             raise RuntimeError(f'curve checksum error in record {record}')
         return decode_points(bytes(buf[5:size - 1]), n)
 
+    def erase_memory(self, db, expected_count: int) -> None:
+        """Erase ALL measurements in the device (command 0x93, reply E3 00 = success).
+
+        Safety checks right before erasing: the device holds exactly expected_count
+        records (nothing new since the last download) and every one of them is in db.
+        """
+        if self.record_count() != expected_count:
+            raise RuntimeError('the device content changed since the download; download again')
+        for header, _ in self.records():
+            if not db.has_measurement(header['time']):
+                raise RuntimeError(f'record {header["record"]} ({header["time"]}) is not in the '
+                                   'database; nothing was erased')
+        self.connect()  # leave the upload state first, as the vendor app does
+        p = bytes([0x93, 0x93 & 0x7F])  # deliberately not via build_packet (read-only list)
+        self.dev.write(b'\x00' + p + bytes(REPORT - len(p)))
+        r = self._read()
+        if r[0] != 0xE3 or r[1] != 0:
+            raise RuntimeError(f'erase failed, reply {r[:4].hex()}')
+        if self.record_count() != 0:
+            raise RuntimeError('erase reported success but the device still holds records')
+
     def records(self, test_type: int = TYPE_FVC):
         """Yield (header dict, device points) for every stored record."""
         count = self.record_count(test_type)
@@ -216,6 +239,34 @@ def download(out_dir: Path, progress=print) -> tuple:
     return new, total
 
 
+def download_to_db(db, progress=print) -> tuple:
+    """Store every FVC record in the database; returns (new, total on device)."""
+    dev = Spirometer()
+    new = total = 0
+    try:
+        dev.connect()
+        for header, pts in dev.records():
+            total += 1
+            added = db.add_measurement(header['time'], dt_bytes(pts), header['params'],
+                                       'device', header['height'], header['weight'],
+                                       header['record'])
+            new += added
+            progress(f'record {header["record"]}: {header["time"]} '
+                     f'{"saved" if added else "already in database"}')
+    finally:
+        dev.close()
+    return new, total
+
+
+def erase_device(db, expected_count: int) -> None:
+    dev = Spirometer()
+    try:
+        dev.connect()
+        dev.erase_memory(db, expected_count)
+    finally:
+        dev.close()
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
@@ -224,7 +275,17 @@ def main():
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument('--list', action='store_true', help='list stored records (no files written)')
     g.add_argument('--out', help='output folder; existing records are skipped')
+    g.add_argument('--db', help='SQLite database (spirometer_db); existing records are skipped')
     args = ap.parse_args()
+    if args.db:
+        from spirometer_db import Database
+        db = Database(args.db)
+        try:
+            new, total = download_to_db(db)
+        finally:
+            db.close()
+        print(f'{new} new of {total} records saved to {args.db}')
+        return
     if args.out:
         new, total = download(Path(args.out))
         print(f'{new} new of {total} records saved to {args.out}')

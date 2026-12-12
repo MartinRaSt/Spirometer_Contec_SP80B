@@ -77,3 +77,62 @@ def test_decode_header_sample_record():
     xml = (ROOT / 'examples' / 'sample.xml').read_text(encoding='utf-8')
     vendor = {k: float(v) for k, v in re.findall(r'<name>(.*?)</name>\s*<value>(.*?)</value>', xml)}
     assert d['params'] == pytest.approx(vendor, abs=0.006)
+
+
+class FakeDev:
+    def __init__(self):
+        self.written = []
+
+    def write(self, data):
+        self.written.append(bytes(data))
+
+
+def fake_spirometer(monkeypatch, counts, times, reply=b'\xe3\x00'):
+    """Spirometer without hardware: record_count returns counts in turn."""
+    from datetime import datetime
+    s = usb.Spirometer.__new__(usb.Spirometer)
+    s.dev = FakeDev()
+    counts = iter(counts)
+    monkeypatch.setattr(s, 'record_count', lambda *a: next(counts))
+    monkeypatch.setattr(s, 'records', lambda *a: iter(
+        [({'record': i + 1, 'time': datetime.fromisoformat(t)}, []) for i, t in enumerate(times)]))
+    monkeypatch.setattr(s, 'connect', lambda: None)
+    monkeypatch.setattr(s, '_read', lambda: reply + bytes(62))
+    return s
+
+
+class FakeDb:
+    def __init__(self, times):
+        self.times = set(times)
+
+    def has_measurement(self, t):
+        return t.strftime('%Y-%m-%d %H:%M:%S') in self.times
+
+
+T = ['2024-01-01 10:00:00', '2024-01-01 10:01:00']
+
+
+def test_erase_refused_when_device_changed(monkeypatch):
+    s = fake_spirometer(monkeypatch, [3], T)
+    with pytest.raises(RuntimeError):
+        s.erase_memory(FakeDb(T), expected_count=2)
+    assert s.dev.written == []
+
+
+def test_erase_refused_when_record_missing_in_db(monkeypatch):
+    s = fake_spirometer(monkeypatch, [2], T)
+    with pytest.raises(RuntimeError):
+        s.erase_memory(FakeDb(T[:1]), expected_count=2)
+    assert s.dev.written == []
+
+
+def test_erase_sends_clear_command_and_verifies(monkeypatch):
+    s = fake_spirometer(monkeypatch, [2, 0], T)
+    s.erase_memory(FakeDb(T), expected_count=2)
+    assert s.dev.written == [b'\x00\x93\x13' + bytes(62)]
+
+
+def test_erase_detects_failure(monkeypatch):
+    s = fake_spirometer(monkeypatch, [2, 2], T)  # device still holds records afterwards
+    with pytest.raises(RuntimeError):
+        s.erase_memory(FakeDb(T), expected_count=2)

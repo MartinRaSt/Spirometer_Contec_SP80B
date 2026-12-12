@@ -42,9 +42,17 @@ header field at `0x1C`) and the same 8 parameters as the vendor `.xml` files.
 | `84`    | `F4`  | SetScaler        | WRITES calibration                       | refused |
 | `8A`    | `FA`  | StopScaler       | calibration                              | refused |
 | `8B`    | `FB`  | SetPatInfo       | WRITES patient info                      | refused |
-| `93`    | `E3`  | ClearData        | ERASES device memory                     | refused |
+| `93`    | `E3`  | ClearData        | ERASES the whole device memory           | guarded, see below |
 
 `spirometer_usb.build_packet` raises an error for every command not marked "yes".
+
+### `93` erase
+
+Request `93 13` (no parameters, erases all records); reply `E3 00` = success (any other
+second byte = failure). Not tested on the device (it would erase the stored records).
+`Spirometer.erase_memory` sends it only after checking that the record count is unchanged
+since the download and that every record is in the database, and verifies afterwards that
+the device reports zero records.
 
 ## Download sequence (vendor "Get data")
 

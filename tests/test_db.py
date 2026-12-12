@@ -1,0 +1,96 @@
+"""Tests of the SQLite storage."""
+import shutil
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import spirometer_db as sdb  # noqa: E402
+import spirometer_parse as sp  # noqa: E402
+
+
+@pytest.fixture
+def db(tmp_path):
+    d = sdb.Database(tmp_path / 'test.db')
+    yield d
+    d.close()
+
+
+def sample_folder(tmp_path):
+    """examples/ with the sample under a vendor-like name (the xml has no test time)."""
+    f = tmp_path / 'in'
+    f.mkdir()
+    shutil.copy(ROOT / 'examples' / 'sample.dt', f / '20240102030405.dt')
+    shutil.copy(ROOT / 'examples' / 'sample.xml', f / '20240102030405.xml')
+    return f
+
+
+def test_import_folder_is_idempotent(db, tmp_path):
+    folder = sample_folder(tmp_path)
+    assert db.import_folder(folder) == (1, 1)
+    assert db.import_folder(folder) == (0, 1)
+    (m,) = db.measurements()
+    assert m['test_time'] == '2024-01-02 03:04:05'
+    assert m['fvc'] == pytest.approx(8.76) and m['pef'] == pytest.approx(5.31)
+    # the curve is stored unchanged
+    assert m['dt'] == (ROOT / 'examples' / 'sample.dt').read_bytes()
+    assert sp.parse_dt_bytes(m['dt'])['n_points'] == 641
+
+
+def test_patients_and_assignment(db, tmp_path):
+    db.import_folder(sample_folder(tmp_path))
+    pid = db.add_patient(name='Test Person', birth_date='1980-05-01', sex='female', height_cm='170')
+    mid = db.measurements()[0]['id']
+    db.assign([mid], pid)
+    assert len(db.measurements(patient_id=pid)) == 1
+    assert db.measurements(unassigned=True) == []
+    db.delete_patient(pid)
+    assert len(db.measurements(unassigned=True)) == 1  # measurement kept
+
+
+@pytest.mark.parametrize('fields', [{'name': ''}, {'name': 'X', 'birth_date': '1980-13-01'},
+                                    {'name': 'X', 'sex': 'm'}, {'name': 'X', 'height': 1}])
+def test_invalid_patient_rejected(db, fields):
+    with pytest.raises(ValueError):
+        db.add_patient(**fields)
+
+
+def test_backup_and_restore(db, tmp_path):
+    db.import_folder(sample_folder(tmp_path))
+    db.add_patient(name='A')
+    backup = tmp_path / 'backup.db'
+    db.backup(backup)
+    db.add_patient(name='B')  # change after the backup
+    safety = db.restore(backup)
+    assert [p['name'] for p in db.patients()] == ['A']
+    assert len(db.measurements()) == 1
+    # the state before the restore was saved
+    assert [r[0] for r in sqlite3.connect(safety).execute('SELECT name FROM patients ORDER BY name')] \
+        == ['A', 'B']
+
+
+def test_restore_rejects_foreign_file(db, tmp_path):
+    bad = tmp_path / 'bad.db'
+    bad.write_bytes(b'not a database')
+    with pytest.raises(ValueError):
+        db.restore(bad)
+    other = tmp_path / 'other.db'
+    sqlite3.connect(other).execute('CREATE TABLE x (a)').connection.commit()
+    with pytest.raises(ValueError):
+        db.restore(other)
+
+
+def test_add_measurement_unique_by_time(db):
+    t = datetime(2024, 1, 1, 10, 0, 0)
+    assert db.add_measurement(t, b'x', {'FVC': 1.0}, 'test')
+    assert not db.add_measurement(t, b'y', {'FVC': 2.0}, 'test')
+    assert db.has_measurement(t)
+
+
+def test_age_at():
+    assert sdb.age_at('2000-01-01', '2020-01-01 10:00:00') == pytest.approx(20, abs=0.01)
+    assert sdb.age_at(None, '2020-01-01 10:00:00') is None

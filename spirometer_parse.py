@@ -20,7 +20,11 @@ from pathlib import Path
 def parse_dt(path: str) -> dict:
     """Načte .dt soubor a vrátí slovník s hlavičkou a daty."""
     with open(path, 'rb') as f:
-        data = f.read()
+        return parse_dt_bytes(f.read())
+
+
+def parse_dt_bytes(data: bytes) -> dict:
+    """Parse the content of a .dt file (e.g. a curve stored in the database)."""
 
     if len(data) < 0x60:
         raise ValueError(f"Soubor je příliš malý ({len(data)} B), nejde o platný .dt soubor.")

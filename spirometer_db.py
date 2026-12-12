@@ -15,6 +15,10 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from pathlib import Path
 
+APP_VERSION = '1.2.0'
+# Version of the database layout, stored in PRAGMA user_version. Changing the layout:
+# raise SCHEMA_VERSION, update SCHEMA (new databases) and add a step to MIGRATIONS
+# (existing databases, one step per version).
 SCHEMA_VERSION = 2
 
 # device parameter name -> column
@@ -92,7 +96,7 @@ def check_database(path: Path) -> None:
         raise ValueError(f'not a valid database: {exc}') from exc
 
 
-def _migrate(con) -> None:
+def _migrate_to_2(con) -> None:
     """Version 1 assigned measurements directly to patients (measurements.patient_id).
 
     Each patient's measurements of one day become one visit at the time of the first one.
@@ -114,6 +118,10 @@ def _migrate(con) -> None:
     con.execute('ALTER TABLE measurements DROP COLUMN patient_id')
 
 
+# version -> step that converts a database of version - 1
+MIGRATIONS = {2: _migrate_to_2}
+
+
 class Database:
     def __init__(self, path):
         self.path = Path(path)
@@ -122,10 +130,27 @@ class Database:
         self.con.execute('PRAGMA foreign_keys = ON')
         self._prepare()
 
+    @property
+    def schema_version(self) -> int:
+        return self.con.execute('PRAGMA user_version').fetchone()[0]
+
     def _prepare(self):
+        version = self.schema_version
+        if version > SCHEMA_VERSION:
+            self.con.close()
+            raise ValueError(f'{self.path} has database version {version}, this program '
+                             f'supports up to {SCHEMA_VERSION}; use a newer program')
+        has_data = self.con.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'measurements'").fetchone() is not None
+        if has_data and version < SCHEMA_VERSION:  # keep the old database before converting
+            self.backup(self.path.with_name(
+                f'{self.path.stem}.before-v{SCHEMA_VERSION}-{datetime.now():%Y%m%d-%H%M%S}.db'),
+                check=False)
         with self.con:
             self.con.executescript(SCHEMA)
-            _migrate(self.con)
+            if has_data:
+                for v in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
+                    MIGRATIONS[v](self.con)
             self.con.executescript(POST_SCHEMA)
             self.con.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
 
@@ -288,7 +313,7 @@ class Database:
 
     # ── backup / restore ────────────────────────────────────────────────────
 
-    def backup(self, target: Path) -> None:
+    def backup(self, target: Path, check=True) -> None:
         target = Path(target)
         if target.resolve() == self.path.resolve():
             raise ValueError('backup target is the database itself')
@@ -297,7 +322,8 @@ class Database:
             self.con.backup(dst)
         finally:
             dst.close()
-        check_database(target)
+        if check:
+            check_database(target)
 
     def restore(self, source: Path) -> Path:
         """Replace the content by a backup; the current content is saved first.

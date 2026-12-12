@@ -30,6 +30,7 @@ REPEATABILITY_L = 0.150  # ATS/ERS 2019: two largest FVC (and FEV1) within 0.150
 LONG_PARAMS = [('fvc', 'FVC', 'L'), ('fev1', 'FEV1', 'L'),
                ('fev1_fvc', 'FEV1/FVC', '%'), ('pef', 'PEF', 'L/s')]
 MIN_TREND_DAYS = 3
+EQUATION_NAMES = {'nhanes': 'NHANES III', 'eccs': 'ECCS 1993', 'knudson': 'Knudson 1983'}
 
 
 def _day(row) -> str:
@@ -135,7 +136,7 @@ def repeatability(rows) -> dict:
     return out
 
 
-def draw_overlay(fig, rows, patient=None, heading=None) -> None:
+def draw_overlay(fig, rows, patient=None, heading=None, equation='nhanes') -> None:
     """Flow-Volume and Volume-Time of one or more measurements in one plot, values below."""
     fig.clear()
     with matplotlib.style.context('default'):
@@ -162,13 +163,22 @@ def draw_overlay(fig, rows, patient=None, heading=None) -> None:
             ax.legend(fontsize=8, loc='upper right')
         ax_fv.set_xlim(left=0)
 
-        cols = ['#', 'Time', 'FVC L', 'FEV1 L', 'FEV1/FVC %', 'PEF L/s', 'FEF25-75 L/s']
-        cells = [[str(i + 1), r['test_time'][:19], _f(r['fvc']), _f(r['fev1']),
-                  _f(r['fev1_fvc'], 1), _f(r['pef']), _f(r['fef2575'])]
-                 for i, r in enumerate(rows)]
+        cols = ['#', 'Time', 'FVC L', 'FEV1 L', 'FEV1/FVC %', 'PEF L/s', 'FEF25-75 L/s',
+                'FVC pred', 'FVC %pred', 'FEV1 pred', 'FEV1 %pred']
+        cells = []
+        for i, r in enumerate(rows):
+            pred = predicted(patient, r, equation) or {}
+            pct = {k: r[k] / pred[k] * 100 if pred.get(k) and r[k] is not None else None
+                   for k in ('fvc', 'fev1')}
+            cells.append([str(i + 1), r['test_time'][:19], _f(r['fvc']), _f(r['fev1']),
+                          _f(r['fev1_fvc'], 1), _f(r['pef']), _f(r['fef2575']),
+                          _f(pred.get('fvc')), _f(pct['fvc'], 0), _f(pred.get('fev1')),
+                          _f(pct['fev1'], 0)])
         ax_t = fig.add_subplot(gs[1, :])
         ax_t.axis('off')
-        t = ax_t.table(cellText=cells, colLabels=cols, loc='upper center', cellLoc='right')
+        widths = [0.04, 0.16] + [0.8 / (len(cols) - 2)] * (len(cols) - 2)
+        t = ax_t.table(cellText=cells, colLabels=cols, loc='upper center', cellLoc='right',
+                       colWidths=widths)
         t.auto_set_font_size(False)
         t.set_fontsize(8)
         for i in range(len(rows)):
@@ -176,7 +186,8 @@ def draw_overlay(fig, rows, patient=None, heading=None) -> None:
             t[i + 1, 0].get_text().set_color('white')
 
         who = f'{patient["name"]} - ' if patient is not None else ''
-        title = f'{who}{heading or f"{len(rows)} measurement(s)"}, values computed by the device'
+        title = (f'{who}{heading or f"{len(rows)} measurement(s)"}, values computed by the device, '
+                 f'predicted: {EQUATION_NAMES.get(equation, equation)}')
         rep_ = repeatability(rows)
         if rep_['fvc'] is not None:
             ok = all(v is not None and v <= REPEATABILITY_L + 1e-9 for v in rep_.values())
@@ -199,7 +210,7 @@ def build_pdf(path, patient, rows, selected_ids=(), equation='nhanes') -> None:
         for when, group in visits.items():
             fig = Figure(figsize=(11.69, 8.27))
             draw_overlay(fig, group, patient,
-                         f'visit {when[:16]}, {len(group)} blow(s)' if when else None)
+                         f'visit {when[:16]}, {len(group)} blow(s)' if when else None, equation)
             pdf.savefig(fig)
         fig = Figure(figsize=(11.69, 8.27))
         draw_longitudinal(fig, rows, patient, equation)

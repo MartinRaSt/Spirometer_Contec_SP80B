@@ -162,13 +162,26 @@ usually three). The blows of a visit are shown together in one plot.
     patient, the predicted values and % of predicted (age on the day of the measurement;
     equation chosen in **Predicted values**);
   - a visit or several blows selected: all curves in one Flow-Volume and one Volume-Time plot
-    (colour-blind safe colours), a table of the device values of each blow, and the
+    (colour-blind safe colours), a table of the device values of each blow with the predicted
+    FVC and FEV1 and % of predicted (equation from **Predicted values**), and the
     repeatability check of ATS/ERS 2019 (the two largest FVC and the two largest FEV1 differ
     by at most 0.150 L).
 - Tab **Longitudinal**: FVC, FEV1, FEV1/FVC and PEF over time for the shown measurements -
   every blow (light points), the best value of each day (line; largest FVC, FEV1 and PEF of
   the day as ATS/ERS recommend for a session; blows of a visit count for the visit's day) and a least-squares trend with the change per
   year (from 3 days on). FVC and FEV1 also show the predicted values of the patient.
+
+**Database location and versions**
+
+- **File > Open database...** / **New database...** switches to another database file (e.g. on
+  a network or backed-up drive). The last used database is opened at the next start; it is
+  remembered in `.spirometer_sp80b.json` in the user's home folder. `--db file` overrides it.
+- The database layout has a version (SQLite `PRAGMA user_version`). A database of an older
+  version is converted step by step when opened, and a copy of it is saved first as
+  `<name>.before-v<version>-<time>.db`. A database of a newer version is refused (use the newer
+  program).
+- **Help > About** shows the program version, the database file, its version and the number
+  of patients and measurements.
 
 **Menu**
 

@@ -13,6 +13,9 @@ Usage:
 """
 
 import argparse
+import json
+import platform
+import sqlite3
 import queue
 import tempfile
 import threading
@@ -27,9 +30,12 @@ from matplotlib.figure import Figure
 
 import spirometer_parse as sp
 import spirometer_report as rep
+import spirometer_db
 from spirometer_db import Database
 
 DEFAULT_DB = Path(__file__).resolve().with_name('spirometer.db')
+# per-user settings outside the database (which database to open)
+CONFIG_FILE = Path.home() / '.spirometer_sp80b.json'
 
 # (label, unit, key in compute_params, database column)
 ROWS = [
@@ -60,7 +66,8 @@ class SpirometerApp:
         self.db = Database(self.db_path)
         self.rows = []
         self.busy = False
-        root.title(f'Spirometer CONTEC SP80B - {self.db_path.name}')
+        self._set_title()
+        save_config(self.db_path)
         self.geometries = {}  # window key -> geometry, saved in the database on exit
         root.geometry(self.db.get_setting('geometry_main') or '1500x900')
         root.bind('<Configure>', lambda e: self._remember(root, 'main', e))
@@ -174,6 +181,9 @@ class SpirometerApp:
     def _menu(self):
         bar = tk.Menu(self.root)
         m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='Open database...', command=lambda: self.choose_database(False))
+        m.add_command(label='New database...', command=lambda: self.choose_database(True))
+        m.add_separator()
         m.add_command(label='Import .dt folder...', command=self.import_folder)
         m.add_separator()
         m.add_command(label='Backup database...', command=self.backup)
@@ -197,7 +207,55 @@ class SpirometerApp:
         m.add_command(label='E-mail report...', command=self.email_report)
         m.add_command(label='E-mail settings...', command=self.email_settings)
         bar.add_cascade(label='Report', menu=m)
+        m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='About...', command=self.about)
+        bar.add_cascade(label='Help', menu=m)
         self.root.config(menu=bar)
+
+    def _set_title(self):
+        self.root.title(f'Spirometer CONTEC SP80B {spirometer_db.APP_VERSION} - {self.db_path}')
+
+    def choose_database(self, new: bool):
+        """Open another database file (or create a new one) and remember it."""
+        if self.busy:
+            messagebox.showinfo('Database', 'Wait until the communication with the device ends.')
+            return
+        kw = dict(title='New database' if new else 'Open database', defaultextension='.db',
+                  filetypes=[('Spirometer database', '*.db'), ('All files', '*.*')],
+                  initialdir=str(self.db_path.parent))
+        path = filedialog.asksaveasfilename(**kw) if new else filedialog.askopenfilename(**kw)
+        if not path:
+            return
+        path = Path(path)
+        try:
+            if not new:
+                spirometer_db.check_database(path)
+            db = Database(path)
+        except ValueError as exc:
+            messagebox.showerror('Database', f'Cannot open {path}:\n{exc}')
+            return
+        self.save_geometries()
+        self.db.close()
+        self.db, self.db_path = db, path
+        save_config(path)
+        self._set_title()
+        self.checked.clear()
+        self.show_var.set(SHOW_ALL)
+        self.refresh()
+
+    def about(self):
+        db_files = sorted(self.db_path.parent.glob(f'{self.db_path.stem}.before-*.db'))
+        messagebox.showinfo('About', (
+            f'Spirometer CONTEC SP80B tools\n'
+            f'Program version {spirometer_db.APP_VERSION}\n\n'
+            f'Database: {self.db_path}\n'
+            f'Database version {self.db.schema_version} '
+            f'(this program: {spirometer_db.SCHEMA_VERSION})\n'
+            f'{len(self.db.patients())} patients, {len(self.db.measurements())} measurements\n'
+            f'Automatic backups next to the database: {len(db_files)}\n\n'
+            f'Python {platform.python_version()}, SQLite {sqlite3.sqlite_version}\n'
+            f'Settings: {CONFIG_FILE}\n\n'
+            'https://github.com/MartinRaSt/Spirometer_Contec_SP80B'), parent=self.root)
 
     def close(self):
         if self.busy and not messagebox.askyesno(
@@ -368,7 +426,8 @@ class SpirometerApp:
             if overlay:  # several blows: all curves and their values in one plot (vendor app)
                 v = self.db.visit(visits[0]) if len(visits) == 1 else None
                 rep.draw_overlay(self.figure, [self.db.measurement(i) for i in ids], patient,
-                                 f'visit {v["visit_time"][:16]}' if v else None)
+                                 f'visit {v["visit_time"][:16]}' if v else None,
+                                 EQUATIONS[self.eq_var.get()])
             else:
                 sp.draw_figure(self.figure, tr, params, r['test_time'])
         except Exception as exc:  # show the error, keep browsing
@@ -877,12 +936,28 @@ class PatientsDialog:
             self.app.refresh()
 
 
+def load_config() -> dict:
+    try:
+        return json.loads(CONFIG_FILE.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(db_path) -> None:
+    cfg = load_config()
+    cfg['database'] = str(Path(db_path).resolve())
+    try:
+        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding='utf-8')
+    except OSError:
+        pass  # not being able to remember the path must not stop the program
+
+
 def main():
     ap = argparse.ArgumentParser(description='Spirometer CONTEC SP80B GUI')
-    ap.add_argument('--db', default=str(DEFAULT_DB), help=f'database file (default {DEFAULT_DB})')
+    ap.add_argument('--db', help=f'database file (default: the last one used, else {DEFAULT_DB})')
     args = ap.parse_args()
     root = tk.Tk()
-    SpirometerApp(root, args.db)
+    SpirometerApp(root, args.db or load_config().get('database') or DEFAULT_DB)
     root.mainloop()
 
 

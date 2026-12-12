@@ -11,7 +11,9 @@ sys.path.insert(0, str(ROOT))
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
+    import spirometer_gui
+    monkeypatch.setattr(spirometer_gui, 'CONFIG_FILE', tmp_path / 'config.json')
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -129,3 +131,30 @@ def test_window_geometry_is_remembered(app):
     app.root.update()
     assert win.geometry().startswith('700x400')
     win.destroy()
+
+
+def test_equation_changes_visit_table(app):
+    import spirometer_gui
+    pid = app.db.add_patient(name='P', birth_date='1984-01-01', sex='male', height_cm=180)
+    app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
+    app.refresh()
+    app.show_box.current(2)
+    app.refresh()  # the visit row is selected: overlay with its own table
+    app.root.update()
+
+    def fvc_pred():
+        t = app.figure.axes[2].tables[0]
+        return t[1, 7].get_text().get_text()
+    first = fvc_pred()
+    app.eq_var.set('ECCS 1993')
+    app.show_selected()
+    assert first != '-' and fvc_pred() != first
+
+
+def test_about_and_config(app, tmp_path, monkeypatch):
+    import spirometer_gui
+    shown = []
+    monkeypatch.setattr(spirometer_gui.messagebox, 'showinfo', lambda *a, **k: shown.append(a))
+    app.about()
+    assert f'Database version {spirometer_gui.spirometer_db.SCHEMA_VERSION}' in shown[0][1]
+    assert spirometer_gui.load_config()['database'] == str(app.db_path.resolve())

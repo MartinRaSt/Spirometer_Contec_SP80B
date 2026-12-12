@@ -148,3 +148,16 @@ def test_migration_from_version_1(tmp_path):
         assert 'patient_id' not in {r[1] for r in db.con.execute('PRAGMA table_info(measurements)')}
     finally:
         db.close()
+    (backup,) = tmp_path.glob('v1.before-v2-*.db')  # the old database is kept
+    assert sqlite3.connect(backup).execute('PRAGMA user_version').fetchone()[0] == 1
+
+
+def test_newer_database_refused(tmp_path):
+    path = tmp_path / 'new.db'
+    sdb.Database(path).close()
+    con = sqlite3.connect(path)
+    con.execute(f'PRAGMA user_version = {sdb.SCHEMA_VERSION + 1}')
+    con.commit()
+    con.close()
+    with pytest.raises(ValueError, match='newer program'):
+        sdb.Database(path)

@@ -1,8 +1,11 @@
-# Spirometer CONTEC SP80B - `.dt` file parser
+# Spirometer CONTEC SP80B - USB download, `.dt` parser and viewer
 
-A small command-line tool that reads the binary `.dt` measurement files written by the
-**Spirometer Lite** software of the **CONTEC SP80B** spirometer, exports the raw curve to CSV,
-computes the standard spirometric parameters and draws the Flow-Volume and Volume-Time plots.
+Tools for the **CONTEC SP80B** spirometer that work without the vendor software:
+
+- **download** all measurements from the device over USB (`spirometer_usb.py`),
+- **read** the binary `.dt` files written by the vendor **Spirometer Lite** software, export
+  the curve to CSV and compute the spirometric parameters (`spirometer_parse.py`),
+- **browse** a folder of measurements with plots and values in a GUI (`spirometer_gui.py`).
 
 The `.dt` format has no public specification. Its structure was reverse-engineered from sample
 files; the full analysis (header layout, record layout, confidence levels, reference equations
@@ -26,6 +29,9 @@ and clinical interpretation of the parameters) is in [`struktura_dt.md`](struktu
   - ECCS / Quanjer 1993,
   - NHANES III / Hankinson 1999 (white / black / mexican).
 - Flow-Volume and Volume-Time plots with FEF markers (matplotlib).
+- Downloads all FVC measurements from the device over USB, including the curves, into the
+  same `.dt` format (plus an `.xml` with the parameters computed by the device). Only read
+  commands are sent; commands that would erase the memory or change calibration are refused.
 
 ## How it works
 
@@ -127,6 +133,32 @@ or `python spirometer_gui.py [folder]`.
 
 The GUI uses tkinter (part of the standard Python installer) and matplotlib.
 
+### Download from the device (USB)
+
+Connect the spirometer with the USB cable and switch it on. The vendor software is not
+needed and must not be running at the same time.
+
+```bat
+run_download.bat                    rem into the folder device_download
+run_download.bat D:\spiro\data
+python spirometer_usb.py --list     rem only list the stored measurements
+```
+
+or in the GUI: **Download from device...**, choose a folder; the downloaded measurements are
+shown when the download finishes.
+
+- Every measurement is saved as `<folder>/<YYYY-MM-DD>/<YYYYMMDDhhmmss>.dt` + `.xml`.
+- Measurements already in the folder are kept, so it is safe to run it again after new
+  measurements; only new ones are added.
+- Downloading 152 measurements takes about 40 s.
+- The `.xml` contains the parameters computed by the device itself (FVC, FEV1, FEV1/FVC,
+  PEF, FEF25, FEF50, FEF75, FEF25-75); the GUI shows them in the column *Device (xml)*.
+- The protocol is described in [`documentation/usb_protocol.md`](documentation/usb_protocol.md).
+  The produced `.dt` files are byte-identical to the vendor ones except one header field of
+  unknown meaning (`0x1C`), which is written as 0.
+
+Requires the `hidapi` package (in `requirements.txt`); Windows needs no extra driver.
+
 ### Directly with Python
 
 ```bash
@@ -191,8 +223,9 @@ Parser output versus the values stored by the device in `sample.xml`:
 | FEF75 [L/s]   | 1.638  | 1.63                  |
 | FEF25-75 [L/s]| 2.504  | 2.52                  |
 
-FVC, PEF and FEF75 agree. FEV1 depends on how time zero is chosen, and the exact algorithm of
-the device is not public. On 329 local recordings, back-extrapolation from the tangent at PEF
+FVC, PEF and FEF75 agree. The device computes the parameters itself and sends them with the
+curve (see `documentation/usb_protocol.md`); FEV1 depends on how time zero is chosen, and the
+device's algorithm is not known. On 329 local recordings, back-extrapolation from the tangent at PEF
 gives a median absolute FEV1 difference to the device of 0.09 L (mean -0.07 L). Timing from the
 first sample, as earlier versions did, gave a median of 0.54 L. Treat FEV1 and FEV1/FVC as
 approximate.
@@ -205,6 +238,9 @@ approximate.
 |------------------------|------------------------------------------------------|
 | `spirometer_parse.py`  | the parser and command-line tool                     |
 | `spirometer_gui.py`    | GUI viewer: browse a folder, plots and values        |
+| `spirometer_usb.py`    | download measurements from the device over USB       |
+| `run_download.bat`     | download from the device on Windows                  |
+| `documentation/`       | USB protocol description                             |
 | `run_gui.bat`          | start the GUI on Windows                             |
 | `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
 | `requirements.txt`     | Python dependencies                                  |
@@ -239,6 +275,9 @@ or `python -m pytest -q tests`. The tests parse the sample, compare the paramete
 device values in `sample.xml`, reject a truncated file, check that the predicted values are
 plausible (FEV1 < FVC, male > female), render the plots with the Agg backend, run the
 command-line interface and open the GUI on the `examples` folder (skipped without a display).
+The USB tests need no device: they check the packet checksums, that write and erase commands
+are refused, the 7-bit unpacking, the decoding of a recorded device header, and that the
+`.dt` writer rebuilds `examples/sample.dt` byte for byte.
 
 ## References
 

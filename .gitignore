@@ -19,3 +19,6 @@ __pycache__/
 !examples/sample.dt
 !examples/sample.xml
 !examples/sample.csv
+
+# Default download folder of run_download.bat (personal health data)
+device_download/

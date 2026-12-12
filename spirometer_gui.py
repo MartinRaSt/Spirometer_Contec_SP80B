@@ -11,11 +11,13 @@ Usage:
     python spirometer_gui.py [folder]
 """
 
+import queue
 import sys
+import threading
 import tkinter as tk
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
@@ -74,6 +76,9 @@ class SpirometerApp:
         top = ttk.Frame(root, padding=4)
         top.pack(side=tk.TOP, fill=tk.X)
         ttk.Button(top, text='Open folder...', command=self.choose_folder).pack(side=tk.LEFT)
+        self.download_btn = ttk.Button(top, text='Download from device...',
+                                       command=self.download_from_device)
+        self.download_btn.pack(side=tk.LEFT, padx=(4, 0))
         self.folder_var = tk.StringVar(value='(no folder)')
         ttk.Label(top, textvariable=self.folder_var).pack(side=tk.LEFT, padx=8)
 
@@ -177,6 +182,42 @@ class SpirometerApp:
             self.figure.clear()
             self.canvas.draw_idle()
             self.table.delete(*self.table.get_children())
+
+    # ── download from the device (USB) ──────────────────────────────────────
+
+    def download_from_device(self):
+        folder = filedialog.askdirectory(title='Folder for downloaded measurements '
+                                               '(existing records are kept)')
+        if not folder:
+            return
+        self.download_btn.state(['disabled'])
+        messages = queue.Queue()
+
+        def work():
+            import spirometer_usb
+            try:
+                new, total = spirometer_usb.download(Path(folder), progress=messages.put)
+                messages.put(('done', f'Downloaded {new} new of {total} records into {folder}'))
+            except Exception as exc:  # reported in the status bar
+                messages.put(('error', f'Download failed: {exc}'))
+
+        def poll():
+            while not messages.empty():
+                msg = messages.get()
+                if isinstance(msg, tuple):
+                    self.download_btn.state(['!disabled'])
+                    if msg[0] == 'done':
+                        self.load_folder(folder)
+                        messagebox.showinfo('Download', msg[1], parent=self.root)
+                    else:
+                        self.status_var.set(msg[1])
+                        messagebox.showerror('Download', msg[1], parent=self.root)
+                    return
+                self.status_var.set(msg)
+            self.root.after(100, poll)
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
 
     # ── one measurement ─────────────────────────────────────────────────────
 

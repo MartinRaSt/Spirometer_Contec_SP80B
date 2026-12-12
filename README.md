@@ -64,7 +64,8 @@ The `.xml` file contains the parameters computed by the device itself and can be
 cross-check the parser output.
 
 **Measurement data are personal health data and are intentionally not part of this
-repository** (`.gitignore` excludes `*.dt`, `*.xml`, `*.ini`, `*.csv` and the data folders).
+repository** (`.gitignore` excludes `*.dt`, `*.xml`, `*.ini`, `*.csv` and the data folders),
+except for the single anonymised sample in `examples/`.
 
 ---
 
@@ -130,6 +131,46 @@ On Windows run `set PYTHONIOENCODING=utf-8` first (otherwise `UnicodeEncodeError
 
 ---
 
+## Example
+
+The folder [`examples/`](examples) contains one real, anonymised FVC measurement:
+
+| File                         | Content                                                        |
+|------------------------------|----------------------------------------------------------------|
+| `sample.dt`                  | binary file from Spirometer Lite (641 points)                  |
+| `sample.xml`                 | parameters computed by the device (date, height, weight removed) |
+| `sample.csv`                 | CSV produced by the parser                                     |
+| `sample_output.txt`          | console output of the command below                            |
+
+Try it:
+
+```bat
+run_parse.bat examples\sample.dt --age 40 --height 180
+```
+
+The age and height are only example inputs for the predicted-value table; they do not belong
+to the measured person. The command prints the parameters (see `sample_output.txt`), writes
+`examples\sample.csv` and opens the plots.
+
+Parser output versus the values stored by the device in `sample.xml`:
+
+| Parameter     | Parser | Device (`sample.xml`) |
+|---------------|-------:|----------------------:|
+| FVC [L]       | 8.747  | 8.76                  |
+| FEV1 [L]      | 3.394  | 3.67                  |
+| FEV1/FVC [%]  | 38.8   | 41.90                 |
+| PEF [L/s]     | 5.307  | 5.31                  |
+| FEF25 [L/s]   | 2.402  | 2.31                  |
+| FEF50 [L/s]   | 2.651  | 2.59                  |
+| FEF75 [L/s]   | 1.638  | 1.63                  |
+| FEF25-75 [L/s]| 2.504  | 2.52                  |
+
+FVC, PEF and FEF75 agree. FEV1 is about 0.28 L lower than the value from the device. The
+parser measures the 1 s from the first sample, while the device probably uses back-extrapolated
+time zero (ATS/ERS); this is not implemented yet.
+
+---
+
 ## Repository layout
 
 | File                   | Purpose                                              |
@@ -137,6 +178,7 @@ On Windows run `set PYTHONIOENCODING=utf-8` first (otherwise `UnicodeEncodeError
 | `spirometer_parse.py`  | the parser (single script)                           |
 | `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
 | `requirements.txt`     | Python dependencies                                  |
+| `examples/`            | anonymised sample measurement and its outputs        |
 | `run_parse.bat`        | run the parser on Windows                            |
 | `git_commit.bat`       | stage all changes and commit                         |
 | `git_push.bat`         | push the current branch to GitHub                    |

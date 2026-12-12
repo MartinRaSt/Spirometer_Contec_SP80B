@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<diagnosis>
+    <baseinfo>
+        <testtime></testtime>
+        <testtype>fvc</testtype>
+        <realtime>0</realtime>
+        <medication>0</medication>
+        <height></height>
+        <weight></weight>
+        <product></product>
+        <temperature>0</temperature>
+        <overspeed>0</overspeed>
+    </baseinfo>
+    <param unit="L">
+        <name>FVC</name>
+        <value>8.76</value>
+    </param>
+    <param unit="L">
+        <name>FEV1</name>
+        <value>3.67</value>
+    </param>
+    <param unit="%">
+        <name>FEV1/FVC</name>
+        <value>41.90</value>
+    </param>
+    <param unit="L/s">
+        <name>PEF</name>
+        <value>5.31</value>
+    </param>
+    <param unit="L/s">
+        <name>FEF25</name>
+        <value>2.31</value>
+    </param>
+    <param unit="L/s">
+        <name>FEF50</name>
+        <value>2.59</value>
+    </param>
+    <param unit="L/s">
+        <name>FEF75</name>
+        <value>1.63</value>
+    </param>
+    <param unit="L/s">
+        <name>FEF2575</name>
+        <value>2.52</value>
+    </param>
+</diagnosis>

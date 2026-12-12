@@ -42,6 +42,7 @@ def test_gui_shows_measurement_from_database(app):
     rows = table(app)
     assert rows['FVC'][2] == '8.76'  # device value
     assert rows['FVC'][4] == '-'     # no patient, no prediction
+    assert 'no patient' in app.pred_note.get()
     assert len(app.figure.axes) == 2
     assert len(app.long_figure.axes) == 4
 
@@ -57,8 +58,14 @@ def test_gui_assign_and_prediction(app):
     assert app.current_patient()['id'] == pid and len(app.rows) == 1
     # the visit row is selected and stands for its measurement
     assert app.tree.selection() == ('v1',) and app.selected_ids() == [app.rows[0]['id']]
+    app.tree.selection_set(app.tree.get_children(app.tree.get_children()[0])[0])  # one blow
+    app.root.update()
     rows = table(app)
     assert rows['FVC'][4] != '-' and rows['FEV1'][5] != '-'
+    assert app.pred_note.get().startswith('Predicted values: NHANES III')
+    app.eq_var.set('ECCS 1993')
+    app.show_selected()
+    assert table(app)['FVC'][4] != rows['FVC'][4]
 
 
 def test_patients_dialog_creates_patient(app):

@@ -31,7 +31,7 @@ from matplotlib.figure import Figure
 import spirometer_parse as sp
 import spirometer_report as rep
 import spirometer_db
-from spirometer_db import Database
+from spirometer_db import Database, age_at
 
 DEFAULT_DB = Path(__file__).resolve().with_name('spirometer.db')
 # per-user settings outside the database (which database to open)
@@ -154,6 +154,10 @@ class SpirometerApp:
             self.table.column(c, width=110, anchor=tk.E)
         self.table.column('#0', width=110)
         self.table.pack(side=tk.BOTTOM, fill=tk.X)
+        self.pred_note = tk.StringVar()
+        self.pred_label = ttk.Label(mtab, textvariable=self.pred_note, padding=(6, 3),
+                                    foreground='#A04000')
+        self.pred_label.pack(side=tk.BOTTOM, fill=tk.X)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         # runs after matplotlib's own resize handler (add='+')
         self.figure_width = FIGURE_WIDTH_IN  # the overlay of several blows uses LONG_WIDTH_IN
@@ -445,6 +449,17 @@ class SpirometerApp:
             pct = val / p * 100 if p and val is not None else None
             self.table.insert('', tk.END, text=label, values=(
                 unit, fmt(val, 3), fmt(dev), fmt(diff, 3), fmt(p), fmt(pct, 1)))
+        if patient is None:
+            note = ('Predicted values: this measurement has no patient. Assign it to a visit of a '
+                    'patient with birth date, sex and height (Assign to visit... / Patients...).')
+        elif pred is None:
+            note = (f'Predicted values: patient {patient["name"]} needs birth date, sex and '
+                    'height (Patients...).')
+        else:
+            note = (f'Predicted values: {self.eq_var.get()}, age '
+                    f'{age_at(patient["birth_date"], r["test_time"]):.1f} y, height '
+                    f'{patient["height_cm"] or r["height_cm"]:g} cm, {patient["sex"]}')
+        self.pred_note.set(note)
         who = patient['name'] if patient is not None else 'unassigned'
         hint = '' if pred or patient is None else '   (predicted values need birth date, sex, height)'
         self.status_var.set(f'{r["test_time"]}   |   {who}   |   {len(ids)} selected   |   '
@@ -455,8 +470,10 @@ class SpirometerApp:
         width = LONG_WIDTH_IN if overlay else FIGURE_WIDTH_IN
         if overlay:
             self.table.pack_forget()
+            self.pred_label.pack_forget()
         elif not self.table.winfo_manager():
             self.table.pack(side=tk.BOTTOM, fill=tk.X, before=self.canvas.get_tk_widget())
+            self.pred_label.pack(side=tk.BOTTOM, fill=tk.X, before=self.canvas.get_tk_widget())
         if width != self.figure_width:
             self.figure_width = width
             w = self.canvas.get_tk_widget()

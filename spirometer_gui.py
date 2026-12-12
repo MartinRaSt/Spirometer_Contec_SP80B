@@ -61,7 +61,9 @@ class SpirometerApp:
         self.rows = []
         self.busy = False
         root.title(f'Spirometer CONTEC SP80B - {self.db_path.name}')
-        root.geometry('1500x900')
+        self.geometries = {}  # window key -> geometry, saved in the database on exit
+        root.geometry(self.db.get_setting('geometry_main') or '1500x900')
+        root.bind('<Configure>', lambda e: self._remember(root, 'main', e))
         line = tkfont.nametofont('TkDefaultFont').metrics('linespace')
         ttk.Style(root).configure('Treeview', rowheight=int(line * 1.3))
         self._menu()
@@ -83,20 +85,39 @@ class SpirometerApp:
         eq.bind('<<ComboboxSelected>>', lambda e: (self.show_selected(), self.draw_longitudinal()))
         ttk.Label(top, text='Predicted values').pack(side=tk.RIGHT, padx=4)
 
+        # work flow: visit time + patient, download, tick the blows, assign
+        work = ttk.Frame(root, padding=(4, 0, 4, 4))
+        work.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(work, text='Visit time').pack(side=tk.LEFT)
+        self.visit_time_var = tk.StringVar(value=f'{datetime.now():%Y-%m-%d %H:%M}')
+        ttk.Entry(work, textvariable=self.visit_time_var, width=17).pack(side=tk.LEFT, padx=4)
+        ttk.Label(work, text='Patient').pack(side=tk.LEFT)
+        self.work_patient = ttk.Combobox(work, width=30, state='readonly')
+        self.work_patient.pack(side=tk.LEFT, padx=4)
+        ttk.Button(work, text='New patient...', command=lambda: PatientsDialog(self, new=True)
+                   ).pack(side=tk.LEFT)
+        ttk.Button(work, text='Download from device', command=self.download).pack(side=tk.LEFT,
+                                                                                padx=4)
+        ttk.Button(work, text='Assign ticked to visit', command=self.assign_checked
+                   ).pack(side=tk.LEFT)
+        self.checked_var = tk.StringVar()
+        ttk.Label(work, textvariable=self.checked_var).pack(side=tk.LEFT, padx=6)
+        self.checked = set()
+
         paned = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
 
         left = ttk.Frame(paned)
-        cols = ('fvc', 'fev1', 'ratio', 'patient')
+        cols = ('check', 'fvc', 'fev1', 'ratio', 'patient')
         self.tree = ttk.Treeview(left, columns=cols, show='tree headings', selectmode='extended')
         self.tree.heading('#0', text='Date')
         font = tkfont.nametofont('TkDefaultFont')
         self.tree.column('#0', width=font.measure('0000-00-00 00:00') + 60)  # + tree indent
-        for c, t, w in zip(cols, ('FVC', 'FEV1', 'FEV1/FVC', 'Patient / visit'),
-                           (font.measure(x) for x in ('00.00 ', '00.00 ', 'FEV1/FVC ',
+        for c, t, w in zip(cols, ('Tick', 'FVC', 'FEV1', 'FEV1/FVC', 'Patient / visit'),
+                           (font.measure(x) for x in ('Tick ', '00.00 ', '00.00 ', 'FEV1/FVC ',
                                                       'Patient name'))):
             self.tree.heading(c, text=t)
-            self.tree.column(c, width=w, anchor=tk.E if c != 'patient' else tk.W)
+            self.tree.column(c, width=w, anchor={'patient': tk.W, 'check': tk.CENTER}.get(c, tk.E))
         sb = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -104,6 +125,8 @@ class SpirometerApp:
         self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
         self.tree.bind('<Delete>', lambda e: self.delete_selected())
         self.tree.bind('<Double-1>', lambda e: self.edit_visit())
+        self.tree.bind('<Button-1>', self._toggle_check, add='+')
+        self.tree.bind('<space>', lambda e: self._toggle_check(None))
         paned.add(left, weight=1)
 
         self.tabs = ttk.Notebook(paned)
@@ -180,8 +203,31 @@ class SpirometerApp:
         if self.busy and not messagebox.askyesno(
                 'Exit', 'Communication with the device is running. Exit anyway?'):
             return
+        self.save_geometries()
         self.db.close()
         self.root.destroy()
+
+    # ── window positions ────────────────────────────────────────────────────
+
+    def save_geometries(self):
+        for key, geo in self.geometries.items():
+            self.db.set_setting(f'geometry_{key}', geo)
+
+    def _remember(self, win, key, event):
+        if event.widget is win and win.state() == 'normal':
+            self.geometries[key] = win.geometry()
+
+    def place(self, win, key, width, height):
+        """Last size and position of the window, else centred on the main window."""
+        geo = self.geometries.get(key) or self.db.get_setting(f'geometry_{key}')
+        if not geo:
+            self.root.update_idletasks()
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2
+            geo = f'{width}x{height}+{max(x, 0)}+{max(y, 0)}'
+        win.geometry(geo)
+        win.minsize(400, 250)
+        win.bind('<Configure>', lambda e: self._remember(win, key, e))
 
     # ── list ────────────────────────────────────────────────────────────────
 
@@ -192,8 +238,12 @@ class SpirometerApp:
 
     def refresh(self):
         self.patients = self.db.patients()
-        names = [SHOW_ALL, SHOW_UNASSIGNED] + [f'{p["name"]} (#{p["id"]})' for p in self.patients]
+        labels = [f'{p["name"]} (#{p["id"]})' for p in self.patients]
+        names = [SHOW_ALL, SHOW_UNASSIGNED] + labels
         self.show_box['values'] = names
+        self.work_patient['values'] = labels
+        if self.work_patient.get() not in labels:
+            self.work_patient.set('')
         if self.show_var.get() not in names:
             self.show_var.set(SHOW_ALL)
         patient = self.current_patient()
@@ -208,13 +258,15 @@ class SpirometerApp:
                 parents[v['id']] = f'v{v["id"]}'
                 self.tree.insert('', tk.END, iid=f'v{v["id"]}', open=True,
                                  text=f'Visit {v["visit_time"][:16]}',
-                                 values=('', '', '', f'{v["n"]} blow(s)  {v["note"] or ""}'))
+                                 values=('', '', '', '', f'{v["n"]} blow(s)  {v["note"] or ""}'))
+        self.checked &= {r['id'] for r in self.rows}
         for r in self.rows:
             self.tree.insert(parents.get(r['visit_id'], ''), tk.END, iid=f'm{r["id"]}',
                              text=r['test_time'][:16],
-                             values=(fmt(r['fvc']), fmt(r['fev1']), fmt(r['fev1_fvc'], 1),
+                             values=('[x]' if r['id'] in self.checked else '[ ]', fmt(r['fvc']), fmt(r['fev1']), fmt(r['fev1_fvc'], 1),
                                      '' if patient is not None else r['patient_name'] or ''))
         self.status_var.set(f'{len(self.rows)} measurements   |   database {self.db_path}')
+        self._update_checked()
         if self.rows:  # last visit (all its blows) or the last measurement
             last = self.tree.get_children()[-1]
             self.tree.selection_set(last)
@@ -224,6 +276,57 @@ class SpirometerApp:
             self.canvas.draw_idle()
             self.table.delete(*self.table.get_children())
         self.draw_longitudinal()
+
+    def _toggle_check(self, event):
+        """Click in the Tick column (or Space) ticks / unticks measurements."""
+        if event is not None:
+            item = self.tree.identify_row(event.y)
+            if self.tree.identify_column(event.x) != '#1' or not item.startswith('m'):
+                return None
+            items = [item]
+        else:
+            items = [i for i in self.tree.selection() if i.startswith('m')]
+        for item in items:
+            mid = int(item[1:])
+            self.checked ^= {mid}
+            self.tree.set(item, 'check', '[x]' if mid in self.checked else '[ ]')
+        self._update_checked()
+        return 'break' if event is not None else None
+
+    def _update_checked(self):
+        self.checked_var.set(f'{len(self.checked)} ticked' if self.checked else '')
+
+    def work_patient_row(self):
+        idx = self.work_patient.current()
+        return self.patients[idx] if idx >= 0 else None
+
+    def select_work_patient(self, pid):
+        self.refresh()
+        for i, p in enumerate(self.patients):
+            if p['id'] == pid:
+                self.work_patient.current(i)
+
+    def assign_checked(self):
+        patient = self.work_patient_row()
+        if patient is None:
+            messagebox.showinfo('Assign', 'Choose or create the patient first.')
+            return
+        if not self.checked:
+            messagebox.showinfo('Assign', 'Tick the measurements of the visit first '
+                                          '(click in the Tick column).')
+            return
+        try:
+            vid = self.db.visit_at(patient['id'], self.visit_time_var.get())
+        except ValueError as exc:
+            messagebox.showerror('Assign', str(exc))
+            return
+        n = len(self.checked)
+        self.db.assign_to_visit(sorted(self.checked), vid)
+        self.checked.clear()
+        self.show_var.set(f'{patient["name"]} (#{patient["id"]})')
+        self.refresh()
+        self.status_var.set(f'{n} measurement(s) assigned to {patient["name"]}, visit '
+                            f'{self.db.visit(vid)["visit_time"][:16]}')
 
     def selected_ids(self) -> list:
         """Selected measurement ids; a selected visit stands for all its measurements."""
@@ -430,6 +533,7 @@ class SpirometerApp:
 
         def done(result):
             new, total = result
+            self.show_var.set(SHOW_UNASSIGNED)  # the new blows, ready to be ticked
             self.refresh()
             messagebox.showinfo('Download', f'{new} new of {total} measurements saved '
                                             'in the database.', parent=self.root)
@@ -577,6 +681,7 @@ class AssignDialog:
         self.win = win = tk.Toplevel(app.root)
         win.title('Assign to visit')
         win.transient(app.root)
+        app.place(win, 'assign', 620, 260)
         frm = ttk.Frame(win, padding=10)
         frm.pack(fill=tk.BOTH, expand=True)
         ttk.Label(frm, text=f'{len(ids)} measurement(s)').grid(row=0, column=0, columnspan=2,
@@ -670,40 +775,55 @@ class PatientsDialog:
               ('ethnicity', 'Ethnicity (NHANES)', ['white', 'black', 'mexican']),
               ('email', 'E-mail', None), ('note', 'Note', None)]
 
-    def __init__(self, app: SpirometerApp):
+    def __init__(self, app: SpirometerApp, new=False):
         self.app = app
         self.win = win = tk.Toplevel(app.root)
         win.title('Patients')
         win.transient(app.root)
-        win.geometry('760x420')
+        app.place(win, 'patients', 1100, 600)
         self.list = ttk.Treeview(win, columns=('birth', 'visits', 'n'), show='tree headings',
                                  selectmode='browse')
         self.list.heading('#0', text='Name')
         self.list.heading('birth', text='Birth date')
         self.list.heading('visits', text='Visits')
         self.list.heading('n', text='Measurements')
-        for c in ('visits', 'n'):
-            self.list.column(c, width=90, anchor=tk.E)
-        self.list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=8)
+        font = tkfont.nametofont('TkDefaultFont')
+        self.list.column('#0', width=font.measure('Firstname Surname'))
+        self.list.column('birth', width=font.measure('0000-00-00  '))
+        for c, t in (('visits', 'Visits  '), ('n', 'Measurements  ')):
+            self.list.column(c, width=font.measure(t), anchor=tk.E)
         self.list.bind('<<TreeviewSelect>>', lambda e: self.load())
         form = ttk.Frame(win, padding=8)
         form.pack(side=tk.RIGHT, fill=tk.Y)
+        form.columnconfigure(1, weight=1)
+        self.list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=8)  # after form
         self.vars = {}
         for i, (key, label, choices) in enumerate(self.FIELDS):
             ttk.Label(form, text=label).grid(row=i, column=0, sticky=tk.W, pady=2)
             var = tk.StringVar()
             w = (ttk.Combobox(form, textvariable=var, values=choices, state='readonly', width=24)
                  if choices else ttk.Entry(form, textvariable=var, width=27))
-            w.grid(row=i, column=1, pady=2)
+            w.grid(row=i, column=1, pady=2, sticky=tk.EW)
             self.vars[key] = var
         btn = ttk.Frame(form)
         btn.grid(row=len(self.FIELDS), column=0, columnspan=2, pady=10)
         ttk.Button(btn, text='New', command=self.new).pack(side=tk.LEFT, padx=2)
         ttk.Button(btn, text='Save', command=self.save).pack(side=tk.LEFT, padx=2)
         ttk.Button(btn, text='Delete', command=self.delete).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btn, text='Use for visit', command=self.use).pack(side=tk.LEFT, padx=2)
+        self.list.bind('<Double-1>', lambda e: self.use())
         self.fill()
         self.new()
+        if not new and app.work_patient_row() is not None:
+            self.list.selection_set(str(app.work_patient_row()['id']))
         win.grab_set()
+
+    def use(self):
+        """Make the selected patient the patient of the visit in the main window."""
+        pid = self.selected()
+        if pid is not None:
+            self.app.select_work_patient(pid)
+            self.win.destroy()
 
     def fill(self):
         self.list.delete(*self.list.get_children())
@@ -742,7 +862,7 @@ class PatientsDialog:
             return
         self.fill()
         self.list.selection_set(str(pid))
-        self.app.refresh()
+        self.app.select_work_patient(pid)
 
     def delete(self):
         pid = self.selected()

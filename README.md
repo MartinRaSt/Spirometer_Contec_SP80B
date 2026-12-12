@@ -134,6 +134,17 @@ converted when opened: the measurements of one patient on one day become one vis
 A patient has visits (examinations); a visit has a time and one or more measurements (blows,
 usually three). The blows of a visit are shown together in one plot.
 
+- Usual work flow (bar **Visit time / Patient** under the menu):
+  1. enter the visit time (prefilled with now) and choose the patient, or **New patient...**
+     (a saved patient becomes the patient of the visit; in **Patients...** use
+     **Use for visit** or double-click);
+  2. **Download from device** - afterwards the list shows the unassigned measurements;
+  3. tick the blows of the visit (click in the **Tick** column, or Space for the selected
+     rows);
+  4. **Assign ticked to visit** - the visit of that patient at that time is created (or
+     reused when it exists) and the list switches to the patient.
+- The windows (main, patients, assign) remember their size and position (stored in the
+  database); the first time a dialog opens in the middle of the main window.
 - The list on the left shows the measurements; **Show** filters *All measurements*,
   *Unassigned* or one patient. For a patient the measurements are grouped under their visits.
   Select one or more (Ctrl / Shift + click); selecting a visit row selects all its blows.

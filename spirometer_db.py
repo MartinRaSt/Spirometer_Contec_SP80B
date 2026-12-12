@@ -217,6 +217,12 @@ class Database:
         self.con.commit()
         return cur.lastrowid
 
+    def visit_at(self, patient_id: int, visit_time) -> int:
+        """Id of the patient's visit at visit_time; the visit is created if missing."""
+        r = self.con.execute('SELECT id FROM visits WHERE patient_id = ? AND visit_time = ?',
+                             (patient_id, _visit_time(visit_time))).fetchone()
+        return r[0] if r else self.add_visit(patient_id, visit_time)
+
     def update_visit(self, vid: int, visit_time, note=None) -> None:
         self.con.execute('UPDATE visits SET visit_time = ?, note = ? WHERE id = ?',
                          (_visit_time(visit_time), note or None, vid))

@@ -95,3 +95,37 @@ def test_assign_dialog_creates_visit(app):
     d = spirometer_gui.AssignDialog(app, ids, '2024-01-02 03:04')
     assert len(d.visit_box['values']) == 2
     d.win.destroy()
+
+
+def test_tick_and_assign_to_visit(app):
+    import spirometer_gui
+    d = spirometer_gui.PatientsDialog(app, new=True)
+    d.vars['name'].set('Test Person')
+    d.save()  # a new patient becomes the patient of the visit
+    d.win.destroy()
+    assert app.work_patient.get() == 'Test Person (#1)'
+    app.visit_time_var.set('2024-01-02 03:00')
+    mid = app.rows[0]['id']
+    app.tree.selection_set(f'm{mid}')
+    app._toggle_check(None)
+    assert app.checked == {mid} and app.tree.set(f'm{mid}', 'check') == '[x]'
+    app.assign_checked()
+    (v,) = app.db.visits(1)
+    assert v['visit_time'] == '2024-01-02 03:00:00' and v['n'] == 1 and not app.checked
+    assert app.db.visit_at(1, '2024-01-02 03:00') == v['id']  # same time = same visit
+
+
+def test_window_geometry_is_remembered(app):
+    import tkinter as tk
+    win = tk.Toplevel(app.root)
+    app.place(win, 'patients', 900, 500)
+    win.geometry('700x400+10+20')
+    app.root.update()
+    win.destroy()
+    app.save_geometries()
+    assert app.db.get_setting('geometry_patients').startswith('700x400+10+20')
+    win = tk.Toplevel(app.root)
+    app.place(win, 'patients', 900, 500)  # reopened at the remembered place
+    app.root.update()
+    assert win.geometry().startswith('700x400')
+    win.destroy()

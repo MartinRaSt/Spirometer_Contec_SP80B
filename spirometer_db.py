@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-SQLite storage for patients and spirometry measurements.
+SQLite storage for patients, visits (examinations) and spirometry measurements.
 
+A patient has visits; a visit has a time and one or more measurements (blows).
 A measurement keeps the parameters computed by the device and the curve as the
 original .dt bytes (readable with spirometer_parse.parse_dt_bytes). Measurements
 are unique by their device test time, so repeated imports add only new ones.
+A measurement without a visit is "unassigned".
 """
 
 import re
@@ -13,7 +15,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # device parameter name -> column
 PARAM_COLUMNS = {
@@ -21,6 +23,7 @@ PARAM_COLUMNS = {
     'FEF25': 'fef25', 'FEF50': 'fef50', 'FEF75': 'fef75', 'FEF2575': 'fef2575',
 }
 PATIENT_FIELDS = ('name', 'birth_date', 'sex', 'height_cm', 'ethnicity', 'email', 'note')
+TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS patients (
@@ -34,6 +37,14 @@ CREATE TABLE IF NOT EXISTS patients (
     note        TEXT,
     created     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS visits (
+    id          INTEGER PRIMARY KEY,
+    patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+    visit_time  TEXT NOT NULL,
+    note        TEXT,
+    created     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS visits_patient ON visits(patient_id, visit_time);
 CREATE TABLE IF NOT EXISTS measurements (
     id            INTEGER PRIMARY KEY,
     test_time     TEXT NOT NULL UNIQUE,
@@ -45,10 +56,17 @@ CREATE TABLE IF NOT EXISTS measurements (
     dt            BLOB NOT NULL,
     source        TEXT NOT NULL,
     imported_at   TEXT NOT NULL,
-    patient_id    INTEGER REFERENCES patients(id) ON DELETE SET NULL
+    visit_id      INTEGER REFERENCES visits(id) ON DELETE SET NULL
 );
-CREATE INDEX IF NOT EXISTS measurements_patient ON measurements(patient_id, test_time);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+"""
+POST_SCHEMA = 'CREATE INDEX IF NOT EXISTS measurements_visit ON measurements(visit_id, test_time);'
+
+MEASUREMENT_SELECT = """
+SELECT m.*, v.visit_time, v.patient_id, p.name AS patient_name
+FROM measurements m
+LEFT JOIN visits v ON v.id = m.visit_id
+LEFT JOIN patients p ON p.id = v.patient_id
 """
 
 
@@ -74,15 +92,42 @@ def check_database(path: Path) -> None:
         raise ValueError(f'not a valid database: {exc}') from exc
 
 
+def _migrate(con) -> None:
+    """Version 1 assigned measurements directly to patients (measurements.patient_id).
+
+    Each patient's measurements of one day become one visit at the time of the first one.
+    """
+    cols = {r[1] for r in con.execute('PRAGMA table_info(measurements)')}
+    if 'patient_id' not in cols:
+        return
+    con.execute('ALTER TABLE measurements ADD COLUMN visit_id INTEGER '
+                'REFERENCES visits(id) ON DELETE SET NULL')
+    groups = con.execute("""SELECT patient_id, substr(test_time, 1, 10) AS day, min(test_time)
+                            FROM measurements WHERE patient_id IS NOT NULL
+                            GROUP BY patient_id, day""").fetchall()
+    for pid, day, first in groups:
+        vid = con.execute('INSERT INTO visits (patient_id, visit_time, created) VALUES (?, ?, ?)',
+                          (pid, first, _now())).lastrowid
+        con.execute("""UPDATE measurements SET visit_id = ?
+                       WHERE patient_id = ? AND substr(test_time, 1, 10) = ?""", (vid, pid, day))
+    con.execute('DROP INDEX IF EXISTS measurements_patient')
+    con.execute('ALTER TABLE measurements DROP COLUMN patient_id')
+
+
 class Database:
     def __init__(self, path):
         self.path = Path(path)
         self.con = sqlite3.connect(self.path)
         self.con.row_factory = sqlite3.Row
         self.con.execute('PRAGMA foreign_keys = ON')
-        self.con.executescript(SCHEMA)
-        self.con.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-        self.con.commit()
+        self._prepare()
+
+    def _prepare(self):
+        with self.con:
+            self.con.executescript(SCHEMA)
+            _migrate(self.con)
+            self.con.executescript(POST_SCHEMA)
+            self.con.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
 
     def close(self):
         self.con.close()
@@ -93,7 +138,7 @@ class Database:
                         height=None, weight=None, device_record=None) -> bool:
         """Insert one measurement; returns False if one with the same test time exists."""
         cols = {PARAM_COLUMNS[k]: v for k, v in params.items() if k in PARAM_COLUMNS}
-        row = dict(test_time=test_time.strftime('%Y-%m-%d %H:%M:%S'), dt=dt, source=source,
+        row = dict(test_time=test_time.strftime(TIME_FORMAT), dt=dt, source=source,
                    height_cm=height, weight_kg=weight, device_record=device_record,
                    imported_at=_now(), **cols)
         cur = self.con.execute(
@@ -104,7 +149,7 @@ class Database:
 
     def has_measurement(self, test_time: datetime) -> bool:
         return self.con.execute('SELECT 1 FROM measurements WHERE test_time = ?',
-                                (test_time.strftime('%Y-%m-%d %H:%M:%S'),)).fetchone() is not None
+                                (test_time.strftime(TIME_FORMAT),)).fetchone() is not None
 
     def import_file(self, dt_path: Path) -> bool:
         """Import a .dt file and the .xml next to it (vendor or spirometer_usb format)."""
@@ -120,12 +165,11 @@ class Database:
                     pass
             text = root.findtext('baseinfo/testtime') or ''
             if text:
-                when = datetime.strptime(text, '%Y-%m-%d %H:%M:%S')
+                when = datetime.strptime(text, TIME_FORMAT)
             height = _num(root.findtext('baseinfo/height'))
             weight = _num(root.findtext('baseinfo/weight'))
         if when is None:
-            m = re.fullmatch(r'\d{14}', dt_path.stem)
-            if not m:
+            if not re.fullmatch(r'\d{14}', dt_path.stem):
                 raise ValueError(f'{dt_path}: no test time in .xml or file name')
             when = datetime.strptime(dt_path.stem, '%Y%m%d%H%M%S')
         return self.add_measurement(when, dt_path.read_bytes(), params, f'file:{dt_path.name}',
@@ -136,25 +180,63 @@ class Database:
         files = sorted(Path(folder).rglob('*.dt'))
         return sum(self.import_file(f) for f in files), len(files)
 
-    def measurements(self, patient_id=None, unassigned=False) -> list:
-        sql = ('SELECT m.*, p.name AS patient_name FROM measurements m '
-               'LEFT JOIN patients p ON p.id = m.patient_id')
-        args = ()
+    def measurements(self, patient_id=None, unassigned=False, visit_id=None) -> list:
+        """Measurements with visit_time, patient_id and patient_name, ordered by time."""
+        where, args = '', ()
         if unassigned:
-            sql += ' WHERE m.patient_id IS NULL'
+            where = 'WHERE m.visit_id IS NULL'
+        elif visit_id is not None:
+            where, args = 'WHERE m.visit_id = ?', (visit_id,)
         elif patient_id is not None:
-            sql += ' WHERE m.patient_id = ?'
-            args = (patient_id,)
-        return self.con.execute(sql + ' ORDER BY m.test_time', args).fetchall()
+            where, args = 'WHERE v.patient_id = ?', (patient_id,)
+        return self.con.execute(f'{MEASUREMENT_SELECT} {where} ORDER BY m.test_time',
+                                args).fetchall()
 
     def measurement(self, mid: int):
-        return self.con.execute('SELECT * FROM measurements WHERE id = ?', (mid,)).fetchone()
+        return self.con.execute(f'{MEASUREMENT_SELECT} WHERE m.id = ?', (mid,)).fetchone()
 
-    def assign(self, measurement_ids, patient_id) -> None:
-        """Assign measurements to a patient (patient_id None = unassign)."""
-        self.con.executemany('UPDATE measurements SET patient_id = ? WHERE id = ?',
-                             [(patient_id, i) for i in measurement_ids])
+    def assign_to_visit(self, measurement_ids, visit_id) -> None:
+        """Put measurements into a visit (visit_id None = remove them from their visit)."""
+        self.con.executemany('UPDATE measurements SET visit_id = ? WHERE id = ?',
+                             [(visit_id, i) for i in measurement_ids])
         self.con.commit()
+
+    def delete_measurements(self, measurement_ids) -> int:
+        """Delete measurements (curve included); returns the number deleted."""
+        cur = self.con.executemany('DELETE FROM measurements WHERE id = ?',
+                                   [(i,) for i in measurement_ids])
+        self.con.commit()
+        return cur.rowcount
+
+    # ── visits ──────────────────────────────────────────────────────────────
+
+    def add_visit(self, patient_id: int, visit_time, note=None) -> int:
+        cur = self.con.execute(
+            'INSERT INTO visits (patient_id, visit_time, note, created) VALUES (?, ?, ?, ?)',
+            (patient_id, _visit_time(visit_time), note or None, _now()))
+        self.con.commit()
+        return cur.lastrowid
+
+    def update_visit(self, vid: int, visit_time, note=None) -> None:
+        self.con.execute('UPDATE visits SET visit_time = ?, note = ? WHERE id = ?',
+                         (_visit_time(visit_time), note or None, vid))
+        self.con.commit()
+
+    def delete_visit(self, vid: int) -> None:
+        """Delete a visit; its measurements are kept as unassigned."""
+        self.con.execute('DELETE FROM visits WHERE id = ?', (vid,))
+        self.con.commit()
+
+    def visits(self, patient_id: int) -> list:
+        """Visits of a patient with the number of measurements (n), ordered by time."""
+        return self.con.execute("""
+            SELECT v.*, count(m.id) AS n FROM visits v
+            LEFT JOIN measurements m ON m.visit_id = v.id
+            WHERE v.patient_id = ? GROUP BY v.id ORDER BY v.visit_time""",
+                                (patient_id,)).fetchall()
+
+    def visit(self, vid: int):
+        return self.con.execute('SELECT * FROM visits WHERE id = ?', (vid,)).fetchone()
 
     # ── patients ────────────────────────────────────────────────────────────
 
@@ -173,12 +255,17 @@ class Database:
         self.con.commit()
 
     def delete_patient(self, pid: int) -> None:
-        """Delete a patient; their measurements are kept as unassigned."""
+        """Delete a patient and their visits; the measurements are kept as unassigned."""
         self.con.execute('DELETE FROM patients WHERE id = ?', (pid,))
         self.con.commit()
 
     def patients(self) -> list:
-        return self.con.execute('SELECT * FROM patients ORDER BY name').fetchall()
+        """Patients with the number of visits and measurements."""
+        return self.con.execute("""
+            SELECT p.*, count(DISTINCT v.id) AS n_visits, count(m.id) AS n_measurements
+            FROM patients p LEFT JOIN visits v ON v.patient_id = p.id
+            LEFT JOIN measurements m ON m.visit_id = v.id
+            GROUP BY p.id ORDER BY p.name""").fetchall()
 
     def patient(self, pid: int):
         return self.con.execute('SELECT * FROM patients WHERE id = ?', (pid,)).fetchone()
@@ -221,8 +308,7 @@ class Database:
             src.backup(self.con)
         finally:
             src.close()
-        self.con.executescript(SCHEMA)  # backups of older schema versions get new tables
-        self.con.commit()
+        self._prepare()  # backups of an older version are migrated
         return safety
 
 
@@ -231,6 +317,19 @@ def _num(text):
         return float(text)
     except (TypeError, ValueError):
         return None
+
+
+def _visit_time(value) -> str:
+    """Accept datetime or 'YYYY-MM-DD HH:MM[:SS]'; store as 'YYYY-MM-DD HH:MM:SS'."""
+    if isinstance(value, datetime):
+        return value.strftime(TIME_FORMAT)
+    text = str(value).strip()
+    for fmt in (TIME_FORMAT, '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(text, fmt).strftime(TIME_FORMAT)
+        except ValueError:
+            pass
+    raise ValueError(f'visit time "{text}" is not YYYY-MM-DD HH:MM')
 
 
 def _patient_data(fields: dict) -> dict:

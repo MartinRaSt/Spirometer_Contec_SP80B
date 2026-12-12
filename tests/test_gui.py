@@ -47,12 +47,14 @@ def test_gui_shows_measurement_from_database(app):
 def test_gui_assign_and_prediction(app):
     pid = app.db.add_patient(name='Test Person', birth_date='1984-01-01', sex='male',
                              height_cm=180)
-    app.db.assign(app.selected_ids(), pid)
+    app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
     app.refresh()
     app.show_box.current(2)  # the patient
     app.refresh()
     app.root.update()
     assert app.current_patient()['id'] == pid and len(app.rows) == 1
+    # the visit row is selected and stands for its measurement
+    assert app.tree.selection() == ('v1',) and app.selected_ids() == [app.rows[0]['id']]
     rows = table(app)
     assert rows['FVC'][4] != '-' and rows['FEV1'][5] != '-'
 
@@ -76,4 +78,20 @@ def test_patients_dialog_creates_patient(app):
     finally:
         spirometer_gui.messagebox.showerror = mb_showerror
     assert shown and app.db.patients()[0]['birth_date'] == '1990-02-03'
+    d.win.destroy()
+
+
+def test_assign_dialog_creates_visit(app):
+    import spirometer_gui
+    pid = app.db.add_patient(name='Test Person')
+    app.refresh()
+    ids = app.selected_ids()
+    d = spirometer_gui.AssignDialog(app, ids, '2024-01-02 03:04')
+    assert d.visit_box.current() == 0  # new visit
+    d.ok()
+    (v,) = app.db.visits(pid)
+    assert v['visit_time'] == '2024-01-02 03:04:00' and v['n'] == 1
+    # second dialog offers the existing visit
+    d = spirometer_gui.AssignDialog(app, ids, '2024-01-02 03:04')
+    assert len(d.visit_box['values']) == 2
     d.win.destroy()

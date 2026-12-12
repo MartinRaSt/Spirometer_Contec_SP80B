@@ -8,6 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import spirometer_db as sdb  # noqa: E402
+import spirometer_parse as sp  # noqa: E402
 import spirometer_report as rep  # noqa: E402
 
 DT = (ROOT / 'examples' / 'sample.dt').read_bytes()
@@ -42,12 +43,18 @@ def test_pdf_report(tmp_path):
     for i, t in enumerate(('2024-01-01 10:00:00', '2024-03-01 10:00:00', '2024-06-01 10:00:00')):
         db.add_measurement(datetime.fromisoformat(t), DT, {'FVC': 4 + i / 10, 'FEV1': 3.0,
                                                           'FEV1/FVC': 75, 'PEF': 6.0}, 'test')
-    db.assign([m['id'] for m in db.measurements()], pid)
+    db.add_measurement(datetime(2024, 6, 1, 10, 2), DT, {'FVC': 4.3, 'FEV1': 3.1}, 'test')
+    ms = db.measurements()
+    for when, group in (('2024-01-01 10:00', ms[:1]), ('2024-03-01 10:00', ms[1:2]),
+                        ('2024-06-01 10:00', ms[2:])):
+        db.assign_to_visit([m['id'] for m in group], db.add_visit(pid, when))
     rows = db.measurements(patient_id=pid)
+    assert [d['n'] for d in rep.daily_best(rows)] == [1, 1, 2]
     out = tmp_path / 'report.pdf'
-    rep.build_pdf(out, db.patient(pid), rows, [rows[-1]['id']])
+    # last visit with two blows: summary, one overlay page, longitudinal, two detail pages
+    rep.build_pdf(out, db.patient(pid), rows, [r['id'] for r in rows[-2:]])
     data = out.read_bytes()
-    assert data.startswith(b'%PDF') and data.count(b'/Type /Page') - data.count(b'/Type /Pages') == 3
+    assert data.startswith(b'%PDF') and data.count(b'/Type /Page') - data.count(b'/Type /Pages') == 5
     db.close()
 
 
@@ -75,9 +82,39 @@ def test_send_email_builds_message(tmp_path, monkeypatch):
     pdf.write_bytes(b'%PDF-1.4 test')
     rep.send_email({'host': 'smtp.example.org', 'port': '465', 'security': 'ssl',
                     'user': 'u', 'sender': 'a@example.org'}, 'secret', 'b@example.org',
-                   'Subject', 'Body', pdf)
+                   'Subject', 'Body', [pdf])
     msg = sent['msg']
     assert sent['server'] == ('smtp.example.org', 465) and sent['login'] == ('u', 'secret')
     assert msg['To'] == 'b@example.org'
     (att,) = list(msg.iter_attachments())
     assert att.get_filename() == 'r.pdf' and att.get_content() == b'%PDF-1.4 test'
+
+
+def test_repeatability():
+    rows = [{'fvc': 4.00, 'fev1': 3.00}, {'fvc': 4.10, 'fev1': 3.20}, {'fvc': None, 'fev1': None}]
+    r = rep.repeatability(rows)
+    assert r['fvc'] == pytest.approx(0.10) and r['fev1'] == pytest.approx(0.20)
+    assert rep.repeatability(rows[:1]) == {'fvc': None, 'fev1': None}
+
+
+def test_overlay_draws_every_blow():
+    from matplotlib.figure import Figure
+    rows = [{'dt': DT, 'test_time': f'2024-01-01 10:0{i}:00', 'fvc': 4.0 + i / 10, 'fev1': 3.0,
+             'fev1_fvc': 75.0, 'pef': 6.0, 'fef2575': 3.0} for i in range(3)]
+    fig = Figure()
+    rep.draw_overlay(fig, rows)
+    fv, vt = fig.axes[:2]
+    assert len(fv.lines) == 3 and len(vt.get_legend().get_texts()) == 3
+
+
+def test_export_csv(tmp_path):
+    import csv
+    row = {'id': 7, 'test_time': '2024-01-01 10:00:00', 'patient_id': 1, 'height_cm': 180.0,
+           'weight_kg': 80.0, 'dt': DT, 'source': 'test',
+           **{k: 1.0 for k in rep.DEVICE_KEYS}}
+    m, c = rep.export_csv(tmp_path, [row], {1: 'Test Person'})
+    (mrow,) = list(csv.DictReader(open(m, encoding='utf-8')))
+    assert mrow['patient'] == 'Test Person' and float(mrow['curve_fvc']) > 0
+    pts = list(csv.DictReader(open(c, encoding='utf-8')))
+    assert len(pts) == int(mrow['n_points']) == sp.parse_dt_bytes(DT)['n_points']
+    assert {p['measurement_id'] for p in pts} == {'7'}

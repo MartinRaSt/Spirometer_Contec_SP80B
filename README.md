@@ -126,24 +126,37 @@ run_gui.bat --db D:\path\to\other.db
 
 or `python spirometer_gui.py [--db file]`. All data are kept in an SQLite database,
 `spirometer.db` next to the program by default (excluded from git: it holds personal health
-data).
+data). A database of the previous version (measurements assigned directly to patients) is
+converted when opened: the measurements of one patient on one day become one visit.
 
-**Measurements and patients**
+**Patients, visits and measurements**
+
+A patient has visits (examinations); a visit has a time and one or more measurements (blows,
+usually three). The blows of a visit are shown together in one plot.
 
 - The list on the left shows the measurements; **Show** filters *All measurements*,
-  *Unassigned* or one patient. Select one or more (Ctrl / Shift + click).
-- **Assign to patient...** assigns the selected measurements to a patient, **Unassign**
-  removes the assignment.
-- **Patients...** lists the patients with the number of their measurements; add, edit and
-  delete (the measurements of a deleted patient are kept as unassigned). Name is required;
-  birth date (YYYY-MM-DD), sex and height are needed for predicted values.
-- Tab **Measurement**: Flow-Volume and Volume-Time plots of the last selected measurement and a
-  table with the values computed from the curve, the values computed by the device, their
-  difference and, for an assigned patient, the predicted values and % of predicted (age on
-  the day of the measurement; equation chosen in **Predicted values**).
+  *Unassigned* or one patient. For a patient the measurements are grouped under their visits.
+  Select one or more (Ctrl / Shift + click); selecting a visit row selects all its blows.
+- **Assign to visit...** puts the selected measurements into a new visit (time = first
+  selected blow, can be changed; optional note) or into an existing visit of a patient.
+  **Remove from visit** makes them unassigned again.
+- Double-click on a visit row edits its time and note; **Del** on a visit row deletes the
+  visit (its measurements are kept as unassigned).
+- **Patients...** lists the patients with the number of their visits and measurements; add,
+  edit and delete (the visits are deleted, the measurements are kept as unassigned). Name is
+  required; birth date (YYYY-MM-DD), sex and height are needed for predicted values.
+- Tab **Measurement**:
+  - one blow selected: Flow-Volume and Volume-Time plots and a table with the values computed
+    from the curve, the values computed by the device, their difference and, for an assigned
+    patient, the predicted values and % of predicted (age on the day of the measurement;
+    equation chosen in **Predicted values**);
+  - a visit or several blows selected: all curves in one Flow-Volume and one Volume-Time plot
+    (colour-blind safe colours), a table of the device values of each blow, and the
+    repeatability check of ATS/ERS 2019 (the two largest FVC and the two largest FEV1 differ
+    by at most 0.150 L).
 - Tab **Longitudinal**: FVC, FEV1, FEV1/FVC and PEF over time for the shown measurements -
   every blow (light points), the best value of each day (line; largest FVC, FEV1 and PEF of
-  the day as ATS/ERS recommend for a session) and a least-squares trend with the change per
+  the day as ATS/ERS recommend for a session; blows of a visit count for the visit's day) and a least-squares trend with the change per
   year (from 3 days on). FVC and FEV1 also show the predicted values of the patient.
 
 **Menu**
@@ -153,10 +166,12 @@ data).
 | File | Import .dt folder... | imports all `.dt` (+ `.xml`) files of a folder, e.g. from the vendor software |
 | File | Backup database... | saves a copy of the database (SQLite online backup, verified after writing) |
 | File | Restore database... | replaces the database by a backup; the backup is checked first and the current database is saved next to it as `spirometer.before-restore-<time>.db` |
+| Measurements | Export selected to CSV... | writes `measurements.csv` (one row per measurement: device values `device_*`, values computed from the curve `curve_*`, patient, visit) and `curves.csv` (one row per curve point: `measurement_id`, `point`, `time_s` from the back-extrapolated time zero as in the plots, `time_raw_s`, `volume_L`, `flow_L_s`) |
+| Measurements | Delete selected... (Del) | deletes the selected measurements including their curves from the database, after confirmation |
 | Device | Download to database | downloads all measurements from the spirometer; existing ones are kept |
 | Device | Erase device memory... | see below |
-| Report | PDF report... | report of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements; longitudinal page; one page with plots for each selected measurement |
-| Report | E-mail report... | creates the same PDF and sends it by e-mail (recipient prefilled from the patient) |
+| Report | PDF report... | saves the report of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
+| Report | E-mail report... | creates the same PDF and sends it as an attachment; the recipient is the patient's e-mail (can be changed) |
 | Report | E-mail settings... | SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; stored in the database. The password is never stored; it is asked for when sending. For Gmail use an app password. |
 
 **Erasing the device memory**

@@ -45,9 +45,15 @@ def test_patients_and_assignment(db, tmp_path):
     db.import_folder(sample_folder(tmp_path))
     pid = db.add_patient(name='Test Person', birth_date='1980-05-01', sex='female', height_cm='170')
     mid = db.measurements()[0]['id']
-    db.assign([mid], pid)
-    assert len(db.measurements(patient_id=pid)) == 1
+    vid = db.add_visit(pid, '2024-01-02 03:00')
+    db.assign_to_visit([mid], vid)
+    (m,) = db.measurements(patient_id=pid)
+    assert m['visit_time'] == '2024-01-02 03:00:00' and m['patient_name'] == 'Test Person'
     assert db.measurements(unassigned=True) == []
+    assert [(v['id'], v['n']) for v in db.visits(pid)] == [(vid, 1)]
+    db.delete_visit(vid)
+    assert len(db.measurements(unassigned=True)) == 1  # measurement kept
+    db.assign_to_visit([mid], db.add_visit(pid, '2024-01-02 03:00'))
     db.delete_patient(pid)
     assert len(db.measurements(unassigned=True)) == 1  # measurement kept
 
@@ -94,3 +100,51 @@ def test_add_measurement_unique_by_time(db):
 def test_age_at():
     assert sdb.age_at('2000-01-01', '2020-01-01 10:00:00') == pytest.approx(20, abs=0.01)
     assert sdb.age_at(None, '2020-01-01 10:00:00') is None
+
+
+def test_invalid_visit_time_rejected(db):
+    pid = db.add_patient(name='A')
+    with pytest.raises(ValueError):
+        db.add_visit(pid, '2024-02-30 10:00')
+
+
+def test_delete_measurements(db, tmp_path):
+    db.import_folder(sample_folder(tmp_path))
+    (m,) = db.measurements()
+    assert db.delete_measurements([m['id']]) == 1
+    assert db.measurements() == []
+    (tmp_path / 'again').mkdir()
+    assert db.import_folder(sample_folder(tmp_path / 'again')) == (1, 1)  # can be imported again
+
+
+def test_migration_from_version_1(tmp_path):
+    """Version 1 kept patient_id in measurements; each patient-day becomes one visit."""
+    path = tmp_path / 'v1.db'
+    con = sqlite3.connect(path)
+    con.executescript("""
+        CREATE TABLE patients (id INTEGER PRIMARY KEY, name TEXT NOT NULL, birth_date TEXT,
+            sex TEXT, height_cm REAL, ethnicity TEXT NOT NULL DEFAULT 'white', email TEXT,
+            note TEXT, created TEXT NOT NULL);
+        CREATE TABLE measurements (id INTEGER PRIMARY KEY, test_time TEXT NOT NULL UNIQUE,
+            test_type TEXT NOT NULL DEFAULT 'fvc', device_record INTEGER, height_cm REAL,
+            weight_kg REAL, fvc REAL, fev1 REAL, fev1_fvc REAL, pef REAL, fef25 REAL, fef50 REAL,
+            fef75 REAL, fef2575 REAL, dt BLOB NOT NULL, source TEXT NOT NULL,
+            imported_at TEXT NOT NULL,
+            patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL);
+        CREATE INDEX measurements_patient ON measurements(patient_id, test_time);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO patients (id, name, created) VALUES (1, 'A', 'x');
+        INSERT INTO measurements (test_time, dt, source, imported_at, patient_id) VALUES
+            ('2024-01-01 10:05:00', x'00', 's', 'x', 1), ('2024-01-01 10:00:00', x'00', 's', 'x', 1),
+            ('2024-02-01 09:00:00', x'00', 's', 'x', 1), ('2024-03-01 09:00:00', x'00', 's', 'x', NULL);
+        PRAGMA user_version = 1;
+    """)
+    con.close()
+    db = sdb.Database(path)
+    try:
+        assert [(v['visit_time'], v['n']) for v in db.visits(1)] == [
+            ('2024-01-01 10:00:00', 2), ('2024-02-01 09:00:00', 1)]
+        assert len(db.measurements(unassigned=True)) == 1
+        assert 'patient_id' not in {r[1] for r in db.con.execute('PRAGMA table_info(measurements)')}
+    finally:
+        db.close()

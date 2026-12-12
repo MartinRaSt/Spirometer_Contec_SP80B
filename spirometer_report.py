@@ -4,10 +4,12 @@ Longitudinal analysis, PDF report and e-mail for one patient.
 
 Longitudinal values use the best result of each day (largest FVC, largest FEV1,
 largest PEF over all blows of that day, as ATS/ERS recommend for a session);
-FEV1/FVC of the day is best FEV1 / best FVC. The trend is a least-squares line
+measurements of a visit count for the day of the visit. FEV1/FVC of the day is
+best FEV1 / best FVC. The trend is a least-squares line
 over the daily values, reported as change per year.
 """
 
+import csv
 import smtplib
 import statistics
 from datetime import date, datetime
@@ -22,13 +24,17 @@ from matplotlib.figure import Figure
 import spirometer_parse as sp
 from spirometer_db import age_at
 
+# Okabe-Ito, colour-blind safe
+COLORS = ['#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00', '#56B4E9', '#000000', '#F0E442']
+REPEATABILITY_L = 0.150  # ATS/ERS 2019: two largest FVC (and FEV1) within 0.150 L
 LONG_PARAMS = [('fvc', 'FVC', 'L'), ('fev1', 'FEV1', 'L'),
                ('fev1_fvc', 'FEV1/FVC', '%'), ('pef', 'PEF', 'L/s')]
 MIN_TREND_DAYS = 3
 
 
 def _day(row) -> str:
-    return row['test_time'][:10]
+    visit = row['visit_time'] if 'visit_time' in row.keys() else None
+    return (visit or row['test_time'])[:10]
 
 
 def daily_best(rows) -> list:
@@ -120,12 +126,81 @@ def draw_longitudinal(fig, rows, patient=None, equation='nhanes') -> None:
         fig.suptitle(f'{title} - longitudinal ({len(days)} days, {len(rows)} blows)')
 
 
+def repeatability(rows) -> dict:
+    """Difference between the two largest FVC and the two largest FEV1 (None if < 2)."""
+    out = {}
+    for key in ('fvc', 'fev1'):
+        vals = sorted((r[key] for r in rows if r[key] is not None), reverse=True)
+        out[key] = vals[0] - vals[1] if len(vals) >= 2 else None
+    return out
+
+
+def draw_overlay(fig, rows, patient=None, heading=None) -> None:
+    """Flow-Volume and Volume-Time of one or more measurements in one plot, values below."""
+    fig.clear()
+    with matplotlib.style.context('default'):
+        fig.set_facecolor('white')
+        if not rows:
+            fig.text(0.5, 0.5, 'No measurement selected', ha='center', va='center')
+            return
+        gs = fig.add_gridspec(2, 2, height_ratios=[3, 1.1], hspace=0.3, wspace=0.22,
+                              left=0.06, right=0.98, top=0.88, bottom=0.03)
+        ax_fv, ax_vt = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+        for i, r in enumerate(rows):
+            tr = sp.parse_dt_bytes(r['dt'])['triplets']
+            par = sp.compute_params(tr)
+            c = COLORS[i % len(COLORS)]
+            label = f'{i + 1}: {r["test_time"][11:19]}'
+            ax_fv.plot([t[2] for t in tr], [t[0] for t in tr], color=c, lw=1.4, label=label)
+            ax_vt.plot(par['times_z'], [t[2] for t in tr], color=c, lw=1.4, label=label)
+        ax_fv.set(title='Flow - Volume', xlabel='Volume (L)', ylabel='Flow (L/s)')
+        ax_vt.set(title='Volume - Time', xlabel='Time (s)', ylabel='Volume (L)')
+        ax_vt.axvline(1.0, color='#777777', lw=0.8, ls='--')
+        for ax in (ax_fv, ax_vt):
+            ax.set_ylim(bottom=0)
+            ax.grid(True, alpha=0.3)
+            ax.legend(fontsize=8, loc='upper right')
+        ax_fv.set_xlim(left=0)
+
+        cols = ['#', 'Time', 'FVC L', 'FEV1 L', 'FEV1/FVC %', 'PEF L/s', 'FEF25-75 L/s']
+        cells = [[str(i + 1), r['test_time'][:19], _f(r['fvc']), _f(r['fev1']),
+                  _f(r['fev1_fvc'], 1), _f(r['pef']), _f(r['fef2575'])]
+                 for i, r in enumerate(rows)]
+        ax_t = fig.add_subplot(gs[1, :])
+        ax_t.axis('off')
+        t = ax_t.table(cellText=cells, colLabels=cols, loc='upper center', cellLoc='right')
+        t.auto_set_font_size(False)
+        t.set_fontsize(8)
+        for i in range(len(rows)):
+            t[i + 1, 0].set_facecolor(COLORS[i % len(COLORS)])
+            t[i + 1, 0].get_text().set_color('white')
+
+        who = f'{patient["name"]} - ' if patient is not None else ''
+        title = f'{who}{heading or f"{len(rows)} measurement(s)"}, values computed by the device'
+        rep_ = repeatability(rows)
+        if rep_['fvc'] is not None:
+            ok = all(v is not None and v <= REPEATABILITY_L + 1e-9 for v in rep_.values())
+            title += (f'\nRepeatability (two largest): dFVC {rep_["fvc"]:.3f} L, '
+                      f'dFEV1 {rep_["fev1"]:.3f} L - '
+                      f'{"meets" if ok else "does NOT meet"} ATS/ERS <= {REPEATABILITY_L:.3f} L')
+        fig.suptitle(title, fontsize=11)
+
+
 def build_pdf(path, patient, rows, selected_ids=(), equation='nhanes') -> None:
-    """PDF: summary page, longitudinal page, one page per selected measurement."""
+    """PDF: summary, the selected measurements of each visit in one plot, longitudinal,
+    one page per selected measurement."""
     path = Path(path)
     selected = [r for r in rows if r['id'] in set(selected_ids)]
+    visits = {}
+    for r in selected:
+        visits.setdefault(r['visit_time'] if 'visit_time' in r.keys() else None, []).append(r)
     with matplotlib.rc_context({'pdf.fonttype': 42}), PdfPages(path) as pdf:
         pdf.savefig(_summary_page(patient, rows, equation))
+        for when, group in visits.items():
+            fig = Figure(figsize=(11.69, 8.27))
+            draw_overlay(fig, group, patient,
+                         f'visit {when[:16]}, {len(group)} blow(s)' if when else None)
+            pdf.savefig(fig)
         fig = Figure(figsize=(11.69, 8.27))
         draw_longitudinal(fig, rows, patient, equation)
         pdf.savefig(fig)
@@ -207,12 +282,50 @@ def _summary_page(patient, rows, equation) -> Figure:
     return fig
 
 
+DEVICE_KEYS = ['fvc', 'fev1', 'fev1_fvc', 'pef', 'fef25', 'fef50', 'fef75', 'fef2575']
+CURVE_KEYS = ['fvc', 'fev1', 'fev1_fvc_pct', 'pef', 'fef25', 'fef50', 'fef75', 'fef2575']
+
+
+def export_csv(folder, rows, patient_names=None) -> tuple:
+    """Write measurements.csv (one row per measurement) and curves.csv (one row per point).
+
+    measurements.csv: device values (device_*) and values computed from the curve (curve_*).
+    curves.csv: time_s starts at the back-extrapolated time zero (as in the plots),
+    time_raw_s is the device time.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    names = patient_names or {}
+    m_path, c_path = folder / 'measurements.csv', folder / 'curves.csv'
+    with open(m_path, 'w', newline='', encoding='utf-8') as fm, \
+            open(c_path, 'w', newline='', encoding='utf-8') as fc:
+        wm, wc = csv.writer(fm), csv.writer(fc)
+        wm.writerow(['measurement_id', 'test_time', 'visit_time', 'patient', 'height_cm',
+                     'weight_kg', *[f'device_{k}' for k in DEVICE_KEYS],
+                     *[f'curve_{k}' for k in CURVE_KEYS], 'n_points', 'source'])
+        wc.writerow(['measurement_id', 'test_time', 'point', 'time_s', 'time_raw_s',
+                     'volume_L', 'flow_L_s'])
+        for r in rows:
+            tr = sp.parse_dt_bytes(r['dt'])['triplets']
+            par = sp.compute_params(tr)
+            keys = r.keys()
+            wm.writerow([r['id'], r['test_time'], r['visit_time'] if 'visit_time' in keys else '',
+                         names.get(r['patient_id']) if 'patient_id' in keys else '',
+                         r['height_cm'], r['weight_kg'], *[r[k] for k in DEVICE_KEYS],
+                         *[None if par.get(k) is None else round(par[k], 4) for k in CURVE_KEYS],
+                         len(tr), r['source']])
+            for i, ((flow, t, vol), tz) in enumerate(zip(tr, par['times_z'])):
+                wc.writerow([r['id'], r['test_time'], i, f'{tz:.4f}', f'{t:.4f}',
+                             f'{vol:.3f}', f'{flow:.3f}'])
+    return m_path, c_path
+
+
 def _f(v, digits=2) -> str:
     return '-' if v is None else f'{v:.{digits}f}'
 
 
 def send_email(settings: dict, password: str, to: str, subject: str, body: str,
-               attachment: Path) -> None:
+               attachments) -> None:
     """Send the report over SMTP.
 
     settings: host, port, security ('ssl' or 'starttls'), user, sender.
@@ -223,9 +336,10 @@ def send_email(settings: dict, password: str, to: str, subject: str, body: str,
     msg['To'] = to
     msg['Subject'] = subject
     msg.set_content(body)
-    attachment = Path(attachment)
-    msg.add_attachment(attachment.read_bytes(), maintype='application', subtype='pdf',
-                       filename=attachment.name)
+    types = {'.pdf': ('application', 'pdf'), '.png': ('image', 'png')}
+    for a in map(Path, attachments):
+        main, sub = types[a.suffix.lower()]
+        msg.add_attachment(a.read_bytes(), maintype=main, subtype=sub, filename=a.name)
     port = int(settings['port'])
     if settings['security'] == 'ssl':
         server = smtplib.SMTP_SSL(settings['host'], port, timeout=30)

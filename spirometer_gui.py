@@ -4,8 +4,8 @@ Spirometer CONTEC SP80B - GUI.
 
 Measurements and patients are kept in an SQLite database (spirometer_db.py).
 Download from the device or import .dt folders, select measurements (Ctrl/Shift
-for several) and assign them to a patient, view a measurement or the
-longitudinal trend of a patient, create a PDF report and send it by e-mail,
+for several) and assign them to a visit of a patient (a visit has one or more
+blows, shown together in one plot), view the longitudinal trend of a patient, create a PDF report and send it by e-mail,
 back up and restore the database, erase the device memory.
 
 Usage:
@@ -73,8 +73,8 @@ class SpirometerApp:
         self.show_box = ttk.Combobox(top, textvariable=self.show_var, width=30, state='readonly')
         self.show_box.pack(side=tk.LEFT, padx=4)
         self.show_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
-        ttk.Button(top, text='Assign to patient...', command=self.assign_dialog).pack(side=tk.LEFT)
-        ttk.Button(top, text='Unassign', command=self.unassign).pack(side=tk.LEFT, padx=4)
+        ttk.Button(top, text='Assign to visit...', command=self.assign_dialog).pack(side=tk.LEFT)
+        ttk.Button(top, text='Remove from visit', command=self.unassign).pack(side=tk.LEFT, padx=4)
         ttk.Button(top, text='Patients...', command=self.patients_dialog).pack(side=tk.LEFT)
         self.eq_var = tk.StringVar(value='NHANES III')
         eq = ttk.Combobox(top, textvariable=self.eq_var, values=list(EQUATIONS), width=12,
@@ -91,8 +91,8 @@ class SpirometerApp:
         self.tree = ttk.Treeview(left, columns=cols, show='tree headings', selectmode='extended')
         self.tree.heading('#0', text='Date')
         font = tkfont.nametofont('TkDefaultFont')
-        self.tree.column('#0', width=font.measure('0000-00-00 00:00') + 30)  # + tree indent
-        for c, t, w in zip(cols, ('FVC', 'FEV1', 'FEV1/FVC', 'Patient'),
+        self.tree.column('#0', width=font.measure('0000-00-00 00:00') + 60)  # + tree indent
+        for c, t, w in zip(cols, ('FVC', 'FEV1', 'FEV1/FVC', 'Patient / visit'),
                            (font.measure(x) for x in ('00.00 ', '00.00 ', 'FEV1/FVC ',
                                                       'Patient name'))):
             self.tree.heading(c, text=t)
@@ -102,6 +102,8 @@ class SpirometerApp:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
+        self.tree.bind('<Delete>', lambda e: self.delete_selected())
+        self.tree.bind('<Double-1>', lambda e: self.edit_visit())
         paned.add(left, weight=1)
 
         self.tabs = ttk.Notebook(paned)
@@ -124,9 +126,10 @@ class SpirometerApp:
         self.table.pack(side=tk.BOTTOM, fill=tk.X)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         # runs after matplotlib's own resize handler (add='+')
+        self.figure_width = FIGURE_WIDTH_IN  # the overlay of several blows uses LONG_WIDTH_IN
         self.canvas.get_tk_widget().bind(
             '<Configure>', lambda e: self._scale_figure(e, self.figure, self.canvas,
-                                                        FIGURE_WIDTH_IN), add='+')
+                                                        self.figure_width), add='+')
 
         # longitudinal tab
         ltab = ttk.Frame(self.tabs)
@@ -155,6 +158,12 @@ class SpirometerApp:
         m.add_separator()
         m.add_command(label='Exit', command=self.close)
         bar.add_cascade(label='File', menu=m)
+        m = tk.Menu(bar, tearoff=False)
+        m.add_command(label='Export selected to CSV...', command=self.export_csv)
+        m.add_separator()
+        m.add_command(label='Delete selected...', command=self.delete_selected,
+                      accelerator='Del')
+        bar.add_cascade(label='Measurements', menu=m)
         m = tk.Menu(bar, tearoff=False)
         m.add_command(label='Download to database', command=self.download)
         m.add_separator()
@@ -193,13 +202,21 @@ class SpirometerApp:
         else:
             self.rows = self.db.measurements(unassigned=self.show_var.get() == SHOW_UNASSIGNED)
         self.tree.delete(*self.tree.get_children())
+        parents = {}
+        if patient is not None:  # measurements grouped under the visits of the patient
+            for v in self.db.visits(patient['id']):
+                parents[v['id']] = f'v{v["id"]}'
+                self.tree.insert('', tk.END, iid=f'v{v["id"]}', open=True,
+                                 text=f'Visit {v["visit_time"][:16]}',
+                                 values=('', '', '', f'{v["n"]} blow(s)  {v["note"] or ""}'))
         for r in self.rows:
-            self.tree.insert('', tk.END, iid=str(r['id']), text=r['test_time'][:16],
+            self.tree.insert(parents.get(r['visit_id'], ''), tk.END, iid=f'm{r["id"]}',
+                             text=r['test_time'][:16],
                              values=(fmt(r['fvc']), fmt(r['fev1']), fmt(r['fev1_fvc'], 1),
-                                     r['patient_name'] or ''))
+                                     '' if patient is not None else r['patient_name'] or ''))
         self.status_var.set(f'{len(self.rows)} measurements   |   database {self.db_path}')
-        if self.rows:
-            last = str(self.rows[-1]['id'])
+        if self.rows:  # last visit (all its blows) or the last measurement
+            last = self.tree.get_children()[-1]
             self.tree.selection_set(last)
             self.tree.see(last)
         else:
@@ -209,7 +226,16 @@ class SpirometerApp:
         self.draw_longitudinal()
 
     def selected_ids(self) -> list:
-        return [int(i) for i in self.tree.selection()]
+        """Selected measurement ids; a selected visit stands for all its measurements."""
+        ids = []
+        for item in self.tree.selection():
+            for i in (self.tree.get_children(item) if item[0] == 'v' else (item,)):
+                if int(i[1:]) not in ids:
+                    ids.append(int(i[1:]))
+        return ids
+
+    def selected_visit_ids(self) -> list:
+        return [int(i[1:]) for i in self.tree.selection() if i[0] == 'v']
 
     # ── one measurement ─────────────────────────────────────────────────────
 
@@ -229,17 +255,25 @@ class SpirometerApp:
         if not ids:
             return
         r = self.db.measurement(ids[-1])
+        patient = self.db.patient(r['patient_id']) if r['patient_id'] else None
         try:
             tr = sp.parse_dt_bytes(r['dt'])['triplets']
             params = sp.compute_params(tr)
+            visits = self.selected_visit_ids()
+            overlay = len(ids) > 1 or bool(visits)
+            self._set_layout(overlay)
+            if overlay:  # several blows: all curves and their values in one plot (vendor app)
+                v = self.db.visit(visits[0]) if len(visits) == 1 else None
+                rep.draw_overlay(self.figure, [self.db.measurement(i) for i in ids], patient,
+                                 f'visit {v["visit_time"][:16]}' if v else None)
+            else:
+                sp.draw_figure(self.figure, tr, params, r['test_time'])
         except Exception as exc:  # show the error, keep browsing
             self.figure.clear()
             self.canvas.draw_idle()
             self.status_var.set(f'ERROR in measurement {r["test_time"]}: {exc}')
             return
-        sp.draw_figure(self.figure, tr, params, r['test_time'])
         self.canvas.draw_idle()
-        patient = self.db.patient(r['patient_id']) if r['patient_id'] else None
         pred = rep.predicted(patient, r, EQUATIONS[self.eq_var.get()])
         self.table.delete(*self.table.get_children())
         for label, unit, key, col in ROWS:
@@ -254,10 +288,61 @@ class SpirometerApp:
         self.status_var.set(f'{r["test_time"]}   |   {who}   |   {len(ids)} selected   |   '
                             f'{len(tr)} points{hint}')
 
+    def _set_layout(self, overlay: bool):
+        """Overlay: A4 layout with its own table; one blow: wide plot + parameter table."""
+        width = LONG_WIDTH_IN if overlay else FIGURE_WIDTH_IN
+        if overlay:
+            self.table.pack_forget()
+        elif not self.table.winfo_manager():
+            self.table.pack(side=tk.BOTTOM, fill=tk.X, before=self.canvas.get_tk_widget())
+        if width != self.figure_width:
+            self.figure_width = width
+            w = self.canvas.get_tk_widget()
+            w.update_idletasks()
+            if w.winfo_width() > 50:
+                self.figure.set_dpi(w.winfo_width() / width)
+                self.figure.set_size_inches(w.winfo_width() / self.figure.dpi,
+                                            w.winfo_height() / self.figure.dpi, forward=False)
+
     def draw_longitudinal(self):
         rep.draw_longitudinal(self.long_figure, self.rows, self.current_patient(),
                               EQUATIONS[self.eq_var.get()])
         self.long_canvas.draw_idle()
+
+    def export_csv(self):
+        ids = self.selected_ids()
+        if not ids:
+            messagebox.showinfo('Export', 'Select measurements first (Ctrl/Shift for several).')
+            return
+        folder = filedialog.askdirectory(title='Folder for measurements.csv and curves.csv')
+        if not folder:
+            return
+        names = {p['id']: p['name'] for p in self.patients}
+        m, c = rep.export_csv(Path(folder), [self.db.measurement(i) for i in ids], names)
+        messagebox.showinfo('Export', f'{len(ids)} measurement(s) exported:\n{m}\n{c}')
+
+    def delete_selected(self):
+        visits = self.selected_visit_ids()
+        if visits:  # a selected visit row deletes the visit only, never its measurements
+            if messagebox.askyesno('Delete visit', f'Delete {len(visits)} visit(s)?\n\nTheir '
+                                   'measurements are kept as unassigned.', default='no'):
+                for v in visits:
+                    self.db.delete_visit(v)
+                self.refresh()
+            return
+        ids = self.selected_ids()
+        if not ids:
+            return
+        times = '\n'.join(self.db.measurement(i)['test_time'] for i in ids[:10])
+        more = f'\n... and {len(ids) - 10} more' if len(ids) > 10 else ''
+        if not messagebox.askyesno(
+                'Delete measurements', f'Delete {len(ids)} measurement(s) from the database, '
+                f'including the curves?\n\n{times}{more}\n\nThis cannot be undone (use '
+                'File > Backup first if unsure).', icon='warning', default='no'):
+            return
+        n = self.db.delete_measurements(ids)
+        self.refresh()
+        self.status_var.set(f'{n} measurement(s) deleted')
 
     # ── patients ────────────────────────────────────────────────────────────
 
@@ -269,29 +354,29 @@ class SpirometerApp:
         if not self.patients:
             messagebox.showinfo('Assign', 'No patients yet; add one in Patients...')
             return
-        win = tk.Toplevel(self.root)
-        win.title('Assign to patient')
-        win.transient(self.root)
-        ttk.Label(win, text=f'Assign {len(ids)} measurement(s) to:', padding=8).pack()
-        var = tk.StringVar()
-        names = [f'{p["name"]} (#{p["id"]})' for p in self.patients]
-        box = ttk.Combobox(win, textvariable=var, values=names, state='readonly', width=40)
-        box.pack(padx=8)
-        box.current(0)
-
-        def ok():
-            self.db.assign(ids, self.patients[box.current()]['id'])
-            win.destroy()
-            self.refresh()
-            self.status_var.set(f'{len(ids)} measurement(s) assigned to {var.get()}')
-        ttk.Button(win, text='Assign', command=ok).pack(pady=8)
-        win.grab_set()
+        first = min(self.db.measurement(i)['test_time'] for i in ids)[:16]
+        AssignDialog(self, ids, first)
 
     def unassign(self):
         ids = self.selected_ids()
-        if ids and messagebox.askyesno('Unassign', f'Remove the patient from {len(ids)} '
-                                                   'measurement(s)?'):
-            self.db.assign(ids, None)
+        if ids and messagebox.askyesno('Remove from visit', f'Remove {len(ids)} measurement(s) '
+                                                            'from their visit?'):
+            self.db.assign_to_visit(ids, None)
+            self.refresh()
+
+    def edit_visit(self):
+        visits = self.selected_visit_ids()
+        if len(visits) != 1:
+            return
+        v = self.db.visit(visits[0])
+        form = FormDialog(self.root, 'Visit', [('time', 'Time (YYYY-MM-DD HH:MM)', None),
+                                               ('note', 'Note', None)],
+                          {'time': v['visit_time'][:16], 'note': v['note'] or ''})
+        if form.result:
+            try:
+                self.db.update_visit(v['id'], form.result['time'], form.result['note'].strip())
+            except ValueError as exc:
+                messagebox.showerror('Visit', f'Not saved: {exc}')
             self.refresh()
 
     def patients_dialog(self):
@@ -430,8 +515,9 @@ class SpirometerApp:
             filetypes=[('PDF', '*.pdf')])
         if path:
             self._write_pdf(patient, path)
-            messagebox.showinfo('Report', f'Report saved to\n{path}\n\nSelected measurements '
-                                          f'have a detail page ({len(self.selected_ids())}).')
+            messagebox.showinfo('Report', f'Report saved to\n{path}\n\nThe selected visit(s) / '
+                                          f'measurements ({len(self.selected_ids())}) are shown '
+                                          'with their curves.')
 
     def email_settings(self):
         values = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
@@ -464,19 +550,85 @@ class SpirometerApp:
                                           show='*', parent=self.root) if settings['user'] else ''
         if password is None:
             return
-        pdf = Path(tempfile.mkdtemp()) / f'spirometry-{datetime.now():%Y%m%d}.pdf'
+        tmp = Path(tempfile.mkdtemp())
+        pdf = tmp / f'spirometry-{datetime.now():%Y%m%d}.pdf'
         self._write_pdf(patient, pdf)
+        files = [pdf]
         f = form.result
 
         def send(db, progress):
             progress('Sending e-mail...')
-            rep.send_email(settings, password, f['to'].strip(), f['subject'], f['body'], pdf)
+            rep.send_email(settings, password, f['to'].strip(), f['subject'], f['body'], files)
 
         def done(_):
-            pdf.unlink(missing_ok=True)
+            for x in files:
+                x.unlink(missing_ok=True)
             self.status_var.set(f'Report sent to {f["to"]}')
             messagebox.showinfo('E-mail', f'Report sent to {f["to"]}.', parent=self.root)
         self._in_thread(send, done)
+
+
+class AssignDialog:
+    """Assign measurements to a new or an existing visit of a patient."""
+    NEW = 'New visit'
+
+    def __init__(self, app: SpirometerApp, ids, first_time):
+        self.app, self.ids = app, ids
+        self.win = win = tk.Toplevel(app.root)
+        win.title('Assign to visit')
+        win.transient(app.root)
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frm, text=f'{len(ids)} measurement(s)').grid(row=0, column=0, columnspan=2,
+                                                               sticky=tk.W)
+        self.patient_box = ttk.Combobox(frm, state='readonly', width=40,
+                                        values=[f'{p["name"]} (#{p["id"]})' for p in app.patients])
+        self.visit_box = ttk.Combobox(frm, state='readonly', width=40)
+        self.time_var, self.note_var = tk.StringVar(value=first_time), tk.StringVar()
+        self.time_entry = ttk.Entry(frm, textvariable=self.time_var, width=43)
+        self.note_entry = ttk.Entry(frm, textvariable=self.note_var, width=43)
+        for i, (label, w) in enumerate([('Patient', self.patient_box), ('Visit', self.visit_box),
+                                        ('Visit time (YYYY-MM-DD HH:MM)', self.time_entry),
+                                        ('Note', self.note_entry)], start=1):
+            ttk.Label(frm, text=label).grid(row=i, column=0, sticky=tk.W, pady=2)
+            w.grid(row=i, column=1, sticky=tk.EW, pady=2)
+        current = app.current_patient()
+        self.patient_box.current(app.patients.index(current) if current is not None else 0)
+        self.patient_box.bind('<<ComboboxSelected>>', lambda e: self.load_visits())
+        self.visit_box.bind('<<ComboboxSelected>>', lambda e: self.visit_changed())
+        btn = ttk.Frame(frm)
+        btn.grid(row=5, column=0, columnspan=2, pady=(8, 0))
+        ttk.Button(btn, text='Assign', command=self.ok).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn, text='Cancel', command=win.destroy).pack(side=tk.LEFT)
+        self.load_visits()
+        win.grab_set()
+
+    def load_visits(self):
+        self.visits = self.app.db.visits(self.app.patients[self.patient_box.current()]['id'])
+        self.visit_box['values'] = [self.NEW] + [
+            f'{v["visit_time"][:16]}  ({v["n"]} blow(s))' for v in self.visits]
+        self.visit_box.current(0)
+        self.visit_changed()
+
+    def visit_changed(self):
+        state = tk.NORMAL if self.visit_box.current() == 0 else tk.DISABLED
+        self.time_entry.configure(state=state)
+        self.note_entry.configure(state=state)
+
+    def ok(self):
+        db, patient = self.app.db, self.app.patients[self.patient_box.current()]
+        try:
+            if self.visit_box.current() == 0:
+                vid = db.add_visit(patient['id'], self.time_var.get(), self.note_var.get().strip())
+            else:
+                vid = self.visits[self.visit_box.current() - 1]['id']
+        except ValueError as exc:
+            messagebox.showerror('Visit', f'Not saved: {exc}', parent=self.win)
+            return
+        db.assign_to_visit(self.ids, vid)
+        self.win.destroy()
+        self.app.refresh()
+        self.app.status_var.set(f'{len(self.ids)} measurement(s) assigned to {patient["name"]}')
 
 
 class FormDialog:
@@ -524,12 +676,14 @@ class PatientsDialog:
         win.title('Patients')
         win.transient(app.root)
         win.geometry('760x420')
-        self.list = ttk.Treeview(win, columns=('birth', 'n'), show='tree headings',
+        self.list = ttk.Treeview(win, columns=('birth', 'visits', 'n'), show='tree headings',
                                  selectmode='browse')
         self.list.heading('#0', text='Name')
         self.list.heading('birth', text='Birth date')
+        self.list.heading('visits', text='Visits')
         self.list.heading('n', text='Measurements')
-        self.list.column('n', width=90, anchor=tk.E)
+        for c in ('visits', 'n'):
+            self.list.column(c, width=90, anchor=tk.E)
         self.list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=8)
         self.list.bind('<<TreeviewSelect>>', lambda e: self.load())
         form = ttk.Frame(win, padding=8)
@@ -552,13 +706,10 @@ class PatientsDialog:
         win.grab_set()
 
     def fill(self):
-        counts = {}
-        for r in self.app.db.measurements():
-            counts[r['patient_id']] = counts.get(r['patient_id'], 0) + 1
         self.list.delete(*self.list.get_children())
         for p in self.app.db.patients():
             self.list.insert('', tk.END, iid=str(p['id']), text=p['name'],
-                             values=(p['birth_date'] or '', counts.get(p['id'], 0)))
+                             values=(p['birth_date'] or '', p['n_visits'], p['n_measurements']))
 
     def selected(self):
         sel = self.list.selection()
@@ -599,7 +750,7 @@ class PatientsDialog:
             return
         p = self.app.db.patient(pid)
         if messagebox.askyesno('Delete patient', f'Delete patient {p["name"]}?\n\nTheir '
-                               'measurements are kept as unassigned.', parent=self.win):
+                               'visits are deleted, their measurements are kept as unassigned.', parent=self.win):
             self.app.db.delete_patient(pid)
             self.fill()
             self.new()

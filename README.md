@@ -74,7 +74,7 @@ except for the single anonymised sample in `examples/`.
 ## Requirements
 
 - Windows, Linux or macOS
-- Python **3.8+** (tested with 3.10)
+- Python **3.8+** with tkinter (tested with 3.10)
 - [matplotlib](https://matplotlib.org/) - only for the plots; parsing and CSV export use the
   standard library only
 - [pytest](https://pytest.org/) - only for the tests
@@ -104,6 +104,28 @@ run_parse.bat path\to\20250830082814.dt --age 35 --height 165 --female --no-plot
 `run_parse.bat` uses `venv\Scripts\python.exe` when the venv exists and sets
 `PYTHONIOENCODING=utf-8`, because the script prints Unicode characters that the default
 Windows console code page (e.g. cp1250) cannot encode.
+
+### GUI viewer
+
+```bat
+run_gui.bat
+run_gui.bat D:\path\to\spirometer\data
+```
+
+or `python spirometer_gui.py [folder]`.
+
+- **Open folder...** selects a folder; every `.dt` file below it (any depth) is listed on the
+  left, labelled by its sub-folders (patient / date / ...).
+- Selecting a file (mouse or arrow keys) shows the Flow-Volume and Volume-Time plots and a
+  table with the parser values, the device values from the `.xml` next to the file, and their
+  difference.
+- When **Age** and **Height** are filled in, the table also shows the predicted FVC and FEV1
+  and the % of predicted for the chosen **Sex**, **Equation** and **Ethnicity** (ethnicity
+  applies to NHANES only). The table updates as you type.
+- The matplotlib toolbar under the table zooms, pans and saves the plot as an image.
+- A file that cannot be read shows the error in the status bar; browsing continues.
+
+The GUI uses tkinter (part of the standard Python installer) and matplotlib.
 
 ### Directly with Python
 
@@ -181,7 +203,9 @@ approximate.
 
 | File                   | Purpose                                              |
 |------------------------|------------------------------------------------------|
-| `spirometer_parse.py`  | the parser (single script)                           |
+| `spirometer_parse.py`  | the parser and command-line tool                     |
+| `spirometer_gui.py`    | GUI viewer: browse a folder, plots and values        |
+| `run_gui.bat`          | start the GUI on Windows                             |
 | `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
 | `requirements.txt`     | Python dependencies                                  |
 | `examples/`            | anonymised sample measurement and its outputs        |
@@ -213,8 +237,8 @@ run_tests.bat
 
 or `python -m pytest -q tests`. The tests parse the sample, compare the parameters with the
 device values in `sample.xml`, reject a truncated file, check that the predicted values are
-plausible (FEV1 < FVC, male > female), render the plots with the Agg backend and run the
-command-line interface.
+plausible (FEV1 < FVC, male > female), render the plots with the Agg backend, run the
+command-line interface and open the GUI on the `examples` folder (skipped without a display).
 
 ## References
 

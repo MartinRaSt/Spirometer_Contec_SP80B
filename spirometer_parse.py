@@ -395,12 +395,19 @@ def plot(triplets: list, params: dict, title: str) -> None:
     """Zobrazí Flow-Volume a Volume-Time grafy s čitelnými osami a FEF anotacemi."""
     try:
         import matplotlib.pyplot as plt
-        import matplotlib.gridspec as gridspec
-        import matplotlib.patches as mpatches
     except ImportError:
         print("  Varování: matplotlib není nainstalován – přeskakuji zobrazení.")
         print("  Instalace: pip install matplotlib")
         return
+    fig = plt.figure(figsize=(15, 8))
+    draw_figure(fig, triplets, params, title)
+    plt.show()
+
+
+def draw_figure(fig, triplets: list, params: dict, title: str) -> None:
+    """Draw the Flow-Volume and Volume-Time panels into an existing matplotlib Figure."""
+    import matplotlib
+    import matplotlib.gridspec as gridspec
 
     flows   = [t[0] for t in triplets]
     volumes = [t[2] for t in triplets]
@@ -417,7 +424,7 @@ def plot(triplets: list, params: dict, title: str) -> None:
     WHITE = '#e6edf3'   # čitelný světlý text pro osy
     MUTED = '#c9d1d9'   # tick labels – světlejší než dřív
 
-    plt.rcParams.update({
+    matplotlib.rcParams.update({
         'figure.facecolor':   BG,
         'axes.facecolor':     PANEL,
         'axes.edgecolor':     GRID,
@@ -437,7 +444,8 @@ def plot(triplets: list, params: dict, title: str) -> None:
         'ytick.labelsize':    10,
     })
 
-    fig = plt.figure(figsize=(15, 8), facecolor=BG)
+    fig.clear()
+    fig.set_facecolor(BG)
     fig.suptitle(title, color=WHITE, fontsize=13, fontweight='bold', y=0.98)
 
     gs = gridspec.GridSpec(1, 2, figure=fig, wspace=0.38,
@@ -567,8 +575,6 @@ def plot(triplets: list, params: dict, title: str) -> None:
              color=MUTED, fontsize=8.5,
              bbox=dict(boxstyle='round,pad=0.4', facecolor=PANEL,
                        edgecolor=GRID, alpha=0.85))
-
-    plt.show()
 
 
 # ── Hlavní program ────────────────────────────────────────────────────────────

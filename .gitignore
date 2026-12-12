@@ -1,0 +1,16 @@
+# Personal measurement data (health data) - never publish
+000000001/
+devicedata/
+*.dt
+*.xml
+*.ini
+*.csv
+
+# Old backups
+*_orig
+
+# Python / environment
+venv/
+.venv/
+__pycache__/
+*.pyc

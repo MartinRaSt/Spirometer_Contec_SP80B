@@ -1,0 +1,162 @@
+# Spirometer CONTEC SP80B - `.dt` file parser
+
+A small command-line tool that reads the binary `.dt` measurement files written by the
+**Spirometer Lite** software of the **CONTEC SP80B** spirometer, exports the raw curve to CSV,
+computes the standard spirometric parameters and draws the Flow-Volume and Volume-Time plots.
+
+The `.dt` format has no public specification. Its structure was reverse-engineered from sample
+files; the full analysis (header layout, record layout, confidence levels, reference equations
+and clinical interpretation of the parameters) is in [`struktura_dt.md`](struktura_dt.md)
+(Czech).
+
+> **Disclaimer:** this is a hobby / research tool, not a medical device. The computed values
+> are not validated for clinical diagnosis. Always rely on the original device software and a
+> physician.
+
+---
+
+## Features
+
+- Parses `.dt` files of format version `2.x` (header + `float32` triplets `flow, time, volume`
+  + optional 16-byte footer).
+- Exports the curve to CSV (`flow_L_s, time_s, volume_L`).
+- Computes **FVC, FEV1, FEV1/FVC, PEF, FEF25, FEF50, FEF75, FEF25-75** and recording length.
+- Optional comparison with predicted values (needs age and height) using three reference sets:
+  - Knudson 1983,
+  - ECCS / Quanjer 1993,
+  - NHANES III / Hankinson 1999 (white / black / mexican).
+- Flow-Volume and Volume-Time plots with FEF markers (matplotlib).
+
+## How it works
+
+1. **Reading** (`parse_dt`) - the file is read as bytes:
+
+   | Offset | Type         | Meaning                                 |
+   |--------|--------------|-----------------------------------------|
+   | `0x00` | `char[8]`    | format version, e.g. `2.0.0`            |
+   | `0x18` | `uint32 LE`  | number of data points `N`               |
+   | `0x1C` | `uint32 LE`  | unknown                                 |
+   | `0x20` | `float32 LE` | unknown summary value                   |
+   | `0x24` | `float32 LE` | FVC stored in the header                |
+   | `0x60` | `N x 12 B`   | records: `flow [L/s], time [s], volume [L]` (3 x `float32 LE`) |
+   | end    | `4 x float32`| optional footer                         |
+
+   The file size is checked against the declared number of points; a truncated file is an error.
+2. **Parameters** (`compute_params`) - FVC is the maximal volume, FEV1 is the volume at 1 s
+   (linear interpolation), PEF the maximal flow, FEFxx the flow at xx % of FVC (interpolated).
+3. **Prediction** (`compute_predicted`) - when `--age` and `--height` are given, the predicted
+   FVC/FEV1 and the % of predicted are printed for all three equation sets; values below 80 %
+   are flagged.
+4. **Export** (`export_csv`) - the raw triplets are written to CSV.
+5. **Plot** (`plot`) - two panels, Flow-Volume and Volume-Time; skipped with `--no-plot` or when
+   matplotlib is missing.
+
+## Where the device stores the data
+
+Spirometer Lite stores the measurements per patient and date, for example:
+
+```
+<patient id>/<YYYY-MM-DD>/fvc/pre/<YYYYMMDDhhmmss>.dt
+<patient id>/<YYYY-MM-DD>/fvc/pre/<YYYYMMDDhhmmss>.xml   (device-computed results)
+```
+
+The `.xml` file contains the parameters computed by the device itself and can be used to
+cross-check the parser output.
+
+**Measurement data are personal health data and are intentionally not part of this
+repository** (`.gitignore` excludes `*.dt`, `*.xml`, `*.ini`, `*.csv` and the data folders).
+
+---
+
+## Requirements
+
+- Windows, Linux or macOS
+- Python **3.8+** (tested with 3.10)
+- [matplotlib](https://matplotlib.org/) - only for the plots; parsing and CSV export use the
+  standard library only
+
+## Installation
+
+```bat
+git clone https://github.com/MartinRaSt/Spirometer_Contec_SP80B.git
+cd Spirometer_Contec_SP80B
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+On Linux/macOS use `source venv/bin/activate`.
+
+## Usage
+
+### Windows (recommended)
+
+```bat
+run_parse.bat path\to\20250830082814.dt
+run_parse.bat path\to\20250830082814.dt --age 40 --height 180
+run_parse.bat path\to\20250830082814.dt --age 35 --height 165 --female --no-plot
+```
+
+`run_parse.bat` uses `venv\Scripts\python.exe` when the venv exists and sets
+`PYTHONIOENCODING=utf-8`, because the script prints Unicode characters that the default
+Windows console code page (e.g. cp1250) cannot encode.
+
+### Directly with Python
+
+```bash
+python spirometer_parse.py <file.dt> [options]
+```
+
+On Windows run `set PYTHONIOENCODING=utf-8` first (otherwise `UnicodeEncodeError`).
+
+### Options
+
+| Option                    | Description                                              |
+|---------------------------|----------------------------------------------------------|
+| `dt_file`                 | input `.dt` file (required)                              |
+| `-o`, `--output PATH`     | output CSV (default: same name as input, `.csv`)         |
+| `--no-plot`               | do not show plots, only print results and export CSV     |
+| `--age YEARS`             | patient age, enables predicted values                    |
+| `--height CM`             | patient height in cm, enables predicted values           |
+| `--male` / `--female`     | sex for the reference equations (default: male)          |
+| `--ethnicity`             | `white` (default), `black`, `mexican` - NHANES equation  |
+
+### Output
+
+- console: file version, number of points, footer, measured parameters, optional table of
+  predicted values and % of predicted,
+- `<file>.csv` with columns `flow_L_s, time_s, volume_L`,
+- matplotlib window with the Flow-Volume and Volume-Time plots.
+
+---
+
+## Repository layout
+
+| File                   | Purpose                                              |
+|------------------------|------------------------------------------------------|
+| `spirometer_parse.py`  | the parser (single script)                           |
+| `struktura_dt.md`      | reverse-engineering notes, equations, interpretation (Czech) |
+| `requirements.txt`     | Python dependencies                                  |
+| `run_parse.bat`        | run the parser on Windows                            |
+| `git_commit.bat`       | stage all changes and commit                         |
+| `git_push.bat`         | push the current branch to GitHub                    |
+| `git_commit_push.bat`  | commit and push in one step                          |
+
+### Git helper scripts
+
+```bat
+git_commit.bat "Describe the change"
+git_push.bat
+rem or both at once:
+git_commit_push.bat "Describe the change"
+```
+
+Without an argument `git_commit.bat` asks for the commit message. `git_push.bat` adds the
+`origin` remote if it is missing. Pushing needs GitHub credentials (Git Credential Manager
+opens a login window the first time).
+
+## References
+
+- Knudson RJ et al., *Am Rev Respir Dis* 127:725-734, 1983.
+- Quanjer PH et al., *Eur Respir J Suppl* 16:5-40, 1993.
+- Hankinson JL et al., *Am J Respir Crit Care Med* 159:179-187, 1999.

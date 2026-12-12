@@ -140,15 +140,17 @@ usually three). The blows of a visit are shown together in one plot.
   1. enter the visit time (prefilled with now) and choose the patient, or **New patient...**
      (a saved patient becomes the patient of the visit; in **Patients...** use
      **Use for visit** or double-click);
-  2. **Download from device** - afterwards the list shows the unassigned measurements;
+  2. **Download from device** - afterwards the **Downloaded** tab shows the new measurements;
   3. tick the blows of the visit (click in the **Tick** column, or Space for the selected
      rows);
   4. **Assign ticked to visit** - the visit of that patient at that time is created (or
      reused when it exists) and the list switches to the patient.
 - The windows (main, patients, assign) remember their size and position (stored in the
   database); the first time a dialog opens in the middle of the main window.
-- The list on the left shows the measurements; **Show** filters *All measurements*,
-  *Unassigned* or one patient. For a patient the measurements are grouped under their visits.
+- The left side has two tabs. **Downloaded** lists the measurements not yet assigned to a
+  patient; once assigned they leave this tab. **Patients** lists the patients; below the
+  chosen patient are the visits with their measurements. Reports, the longitudinal analysis
+  and predicted values are for the patient chosen there.
   Select one or more (Ctrl / Shift + click); selecting a visit row selects all its blows.
 - **Assign to visit...** puts the selected measurements into a new visit (time = first
   selected blow, can be changed; optional note) or into an existing visit of a patient.
@@ -227,8 +229,8 @@ usually three). The blows of a visit are shown together in one plot.
 | Device | Download to database | downloads all measurements from the spirometer; existing ones are kept |
 | Device | Erase device memory... | see below |
 | Report | PDF preview (Ctrl+P) | creates the report in a temporary file and opens it in the PDF viewer of the system; the file is deleted when the program closes |
-| Report | Save PDF report... (Ctrl+S) | saves the report (and offers to open it) of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements with all parameters; when nothing is selected the last visit is used; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
-| Report | E-mail report... | sends the PDF of the patient chosen in **Show** to the patient's e-mail address |
+| Report | Save PDF report... (Ctrl+S) | saves the report (and offers to open it) of the patient chosen in the **Patients** tab: summary page with patient data, trend table and list of measurements with all parameters; when nothing is selected the last visit is used; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
+| Report | E-mail report... | sends the PDF of the patient chosen in the **Patients** tab to the patient's e-mail address |
 | Report | E-mail settings... | **Sending**: `mapi` (Windows) opens the report as a new message in the default mail program (Outlook, Thunderbird, ...) with recipient, subject, text and the PDF filled in; you check and send it there, no server settings or password needed. `smtp` sends it directly: SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; the password is never stored, it is asked for when sending (Gmail needs an app password). Default on Windows: `mapi`. |
 
 **Erasing the device memory**

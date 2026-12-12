@@ -51,9 +51,7 @@ def test_gui_assign_and_prediction(app):
     pid = app.db.add_patient(name='Test Person', birth_date='1984-01-01', sex='male',
                              height_cm=180)
     app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
-    app.refresh()
-    app.show_box.current(2)  # the patient
-    app.refresh()
+    app.show_patient(pid)
     app.root.update()
     assert app.current_patient()['id'] == pid and len(app.rows) == 1
     # the visit row is selected and stands for its measurement
@@ -76,7 +74,7 @@ def test_patients_dialog_creates_patient(app):
     d.vars['sex'].set('female')
     d.save()
     assert [p['name'] for p in app.db.patients()] == ['New Patient']
-    assert 'New Patient (#1)' in app.show_box['values']
+    assert 'New Patient (#1)' in app.work_patient['values']
     d.vars['birth_date'].set('1990-02-30')  # invalid date: error dialog, not saved
     import tkinter.messagebox as mb
     shown = []
@@ -122,6 +120,12 @@ def test_tick_and_assign_to_visit(app):
     (v,) = app.db.visits(1)
     assert v['visit_time'] == '2024-01-02 03:00:00' and v['n'] == 1 and not app.checked
     assert app.db.visit_at(1, '2024-01-02 03:00') == v['id']  # same time = same visit
+    # assigned blows leave the Downloaded tab; the Patients tab shows the patient
+    assert app.on_patients_tab() and app.current_patient()['id'] == 1
+    assert app.tree.get_children() == (f'v{v["id"]}',)
+    app.side.select(0)
+    app.root.update()
+    assert app.rows == [] and app.dl_tree.get_children() == ()
 
 
 def test_window_geometry_is_remembered(app):
@@ -143,9 +147,7 @@ def test_window_geometry_is_remembered(app):
 def test_equation_changes_visit_table(app):
     pid = app.db.add_patient(name='P', birth_date='1984-01-01', sex='male', height_cm=180)
     app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
-    app.refresh()
-    app.show_box.current(2)
-    app.refresh()  # the visit row is selected: overlay with its own table
+    app.show_patient(pid)  # the visit row is selected: overlay with its own table
     app.root.update()
 
     def fvc_pred():
@@ -204,9 +206,7 @@ def test_email_report_via_mapi(app, monkeypatch):
     import spirometer_gui
     pid = app.db.add_patient(name='P', email='p@example.org')
     app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
-    app.refresh()
-    app.show_box.current(2)
-    app.refresh()
+    app.show_patient(pid)
     app.root.update()
     app.db.set_setting('smtp_method', 'mapi')
     sent = []
@@ -223,9 +223,7 @@ def test_pdf_preview_opens_temporary_file(app, monkeypatch):
     import spirometer_gui
     pid = app.db.add_patient(name='P / Q')  # characters not allowed in file names
     app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
-    app.refresh()
-    app.show_box.current(2)
-    app.refresh()
+    app.show_patient(pid)
     opened = []
     monkeypatch.setattr(spirometer_gui, 'open_with_system', opened.append)
     app.pdf_preview()

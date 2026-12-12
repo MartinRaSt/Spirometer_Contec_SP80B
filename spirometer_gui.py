@@ -55,12 +55,16 @@ HELP_TEXT = '''USUAL WORK FLOW
 2. Patient: choose the patient, or New patient... (name required; birth date, sex and
    height are needed for predicted values).
 3. Download from device: the spirometer must be connected by USB and switched on, the
-   vendor software closed. The list then shows the unassigned measurements.
+   vendor software closed. The Downloaded tab then shows the new measurements.
 4. Tick the blows of the visit: click in the Tick column, or select rows and press Space.
-5. Assign ticked to visit.
+5. Assign ticked to visit. The blows leave the Downloaded tab and the Patients tab opens
+   with the patient and the new visit.
 
 VIEWING
-- Show: all measurements, unassigned ones, or one patient (grouped by visits).
+- Downloaded tab: measurements not assigned to any patient yet.
+- Patients tab: choose the patient in the upper list; below are the visits of the patient
+  with their blows. Reports, the longitudinal analysis and predicted values are for this
+  patient.
 - One blow selected: plots and a table with values from the curve, from the device and
   predicted values. A visit (or several blows) selected: all curves in one plot with the
   values, predicted values and the ATS/ERS repeatability check.
@@ -76,7 +80,7 @@ MEASUREMENTS
 
 REPORT
 - Report > PDF preview (Ctrl+P) opens the report in the PDF viewer of the system, Save PDF
-  report (Ctrl+S) saves it. For the patient chosen in Show; the selected visits get a page with
+  report (Ctrl+S) saves it. For the patient chosen in the Patients tab; the selected visits get a page with
   their curves. E-mail report sends the PDF (set up Report > E-mail settings first; the
   password is asked for each time and never stored). With Sending = mapi (Windows) the
   report opens as a new message in your mail program instead.
@@ -104,7 +108,6 @@ ROWS = [
 FIGURE_WIDTH_IN = 15  # same width as the stand-alone plot in spirometer_parse.plot
 LONG_WIDTH_IN = 11.69  # longitudinal figure laid out as the A4 landscape page of the report
 EQUATIONS = {'NHANES III': 'nhanes', 'ECCS 1993': 'eccs', 'Knudson 1983': 'knudson'}
-SHOW_ALL, SHOW_UNASSIGNED = 'All measurements', 'Unassigned'
 SMTP_KEYS = ('method', 'host', 'port', 'security', 'user', 'sender')
 # mapi: the default mail program of Windows opens the message; smtp: sent directly
 MAIL_METHODS = ['mapi', 'smtp'] if sys.platform == 'win32' else ['smtp']
@@ -134,11 +137,6 @@ class SpirometerApp:
 
         top = ttk.Frame(root, padding=4)
         top.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(top, text='Show').pack(side=tk.LEFT)
-        self.show_var = tk.StringVar(value=SHOW_ALL)
-        self.show_box = ttk.Combobox(top, textvariable=self.show_var, width=30, state='readonly')
-        self.show_box.pack(side=tk.LEFT, padx=4)
-        self.show_box.bind('<<ComboboxSelected>>', lambda e: self.refresh())
         ttk.Button(top, text='Assign to visit...', command=self.assign_dialog).pack(side=tk.LEFT)
         ttk.Button(top, text='Remove from visit', command=self.unassign).pack(side=tk.LEFT, padx=4)
         ttk.Button(top, text='Patients...', command=self.patients_dialog).pack(side=tk.LEFT)
@@ -171,27 +169,28 @@ class SpirometerApp:
         paned = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
 
-        left = ttk.Frame(paned)
-        cols = ('check', 'fvc', 'fev1', 'ratio', 'patient')
-        self.tree = ttk.Treeview(left, columns=cols, show='tree headings', selectmode='extended')
-        self.tree.heading('#0', text='Date')
-        font = tkfont.nametofont('TkDefaultFont')
-        self.tree.column('#0', width=font.measure('0000-00-00 00:00') + 60)  # + tree indent
-        for c, t, w in zip(cols, ('Tick', 'FVC', 'FEV1', 'FEV1/FVC', 'Patient / visit'),
-                           (font.measure(x) for x in ('Tick ', '00.00 ', '00.00 ', 'FEV1/FVC ',
-                                                      'Patient name'))):
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w, anchor={'patient': tk.W, 'check': tk.CENTER}.get(c, tk.E))
-        sb = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
-        self.tree.bind('<Delete>', lambda e: self.delete_selected())
-        self.tree.bind('<Double-1>', lambda e: self.edit_visit())
-        self.tree.bind('<Button-1>', self._toggle_check, add='+')
-        self.tree.bind('<space>', lambda e: self._toggle_check(None))
-        paned.add(left, weight=1)
+        # left side: Downloaded (unassigned blows, ticked for a visit) | Patients (their visits)
+        self.side = ttk.Notebook(paned)
+        paned.add(self.side, weight=1)
+        dl = ttk.Frame(self.side)
+        self.side.add(dl, text='Downloaded')
+        self.dl_tree = self._make_tree(dl, ('check', 'fvc', 'fev1', 'ratio'))
+        self.dl_tree.bind('<Button-1>', self._toggle_check, add='+')
+        self.dl_tree.bind('<space>', lambda e: self._toggle_check(None))
+        pt = ttk.Frame(self.side)
+        self.side.add(pt, text='Patients')
+        self.patient_list = ttk.Treeview(pt, columns=('name', 'born', 'visits'), show='headings',
+                                         selectmode='browse', height=8)
+        for c, t, w in (('name', 'Patient', 200), ('born', 'Born', 90), ('visits', 'Visits', 60)):
+            self.patient_list.heading(c, text=t)
+            self.patient_list.column(c, width=w, anchor=tk.W if c == 'name' else tk.E)
+        self.patient_list.pack(side=tk.TOP, fill=tk.X)
+        self.patient_list.bind('<<TreeviewSelect>>', lambda e: self._view_changed())
+        self.patient_list.bind('<Double-1>', lambda e: self.patients_dialog())
+        self.pt_tree = self._make_tree(pt, ('fvc', 'fev1', 'ratio', 'patient'))
+        self.pt_tree.bind('<Double-1>', lambda e: self.edit_visit())
+        self._shown = None  # (patients tab, patient id) shown in the list
+        self.side.bind('<<NotebookTabChanged>>', lambda e: self._view_changed())
 
         self.tabs = ttk.Notebook(paned)
         paned.add(self.tabs, weight=4)
@@ -317,7 +316,8 @@ class SpirometerApp:
         save_config(path)
         self._set_title()
         self.checked.clear()
-        self.show_var.set(SHOW_ALL)
+        self.patient_list.selection_remove(*self.patient_list.selection())
+        self.side.select(0)
         self.refresh()
 
     def _on_error(self, exc_type, exc, tb):
@@ -394,41 +394,98 @@ class SpirometerApp:
 
     # ── list ────────────────────────────────────────────────────────────────
 
-    def current_patient(self):
-        """Patient row chosen in 'Show', or None for All / Unassigned."""
-        idx = self.show_box.current()
-        return self.patients[idx - 2] if idx >= 2 else None
+    def _make_tree(self, parent, shown):
+        """Measurement list (visits as parent rows); `shown` = the visible columns."""
+        cols = ('check', 'fvc', 'fev1', 'ratio', 'patient')
+        tree = ttk.Treeview(parent, columns=cols, displaycolumns=shown, show='tree headings',
+                            selectmode='extended')
+        tree.heading('#0', text='Date')
+        font = tkfont.nametofont('TkDefaultFont')
+        tree.column('#0', width=font.measure('0000-00-00 00:00') + 60)  # + tree indent
+        for c, t, w in zip(cols, ('Tick', 'FVC', 'FEV1', 'FEV1/FVC', 'Visit'),
+                           (font.measure(x) for x in ('Tick ', '00.00 ', '00.00 ', 'FEV1/FVC ',
+                                                      'Visit note text'))):
+            tree.heading(c, text=t)
+            tree.column(c, width=w, anchor={'patient': tk.W, 'check': tk.CENTER}.get(c, tk.E))
+        sb = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
+        tree.bind('<Delete>', lambda e: self.delete_selected())
+        return tree
 
-    def refresh(self):
+    def on_patients_tab(self) -> bool:
+        return self.side.index('current') == 1
+
+    @property
+    def tree(self):
+        """The measurement list of the open tab."""
+        return self.pt_tree if self.on_patients_tab() else self.dl_tree
+
+    def current_patient(self):
+        """Patient chosen in the Patients tab, or None in the Downloaded tab."""
+        sel = self.patient_list.selection()
+        if not self.on_patients_tab() or not sel:
+            return None
+        return next((p for p in self.patients if p['id'] == int(sel[0])), None)
+
+    def show_patient(self, pid):
+        """Open the Patients tab with this patient."""
+        self.side.select(1)
+        self.refresh(pid)
+
+    def _view_changed(self):
+        # tab or patient changed by the user; refresh() itself fills the list
+        if self._shown != (self.on_patients_tab(), self.patient_list.selection()):
+            self._fill_list()
+
+    def refresh(self, select_pid=None):
         self.patients = self.db.patients()
         labels = [f'{p["name"]} (#{p["id"]})' for p in self.patients]
-        names = [SHOW_ALL, SHOW_UNASSIGNED] + labels
-        self.show_box['values'] = names
         self.work_patient['values'] = labels
         if self.work_patient.get() not in labels:
             self.work_patient.set('')
-        if self.show_var.get() not in names:
-            self.show_var.set(SHOW_ALL)
+        keep = (str(select_pid),) if select_pid else self.patient_list.selection()
+        self.patient_list.delete(*self.patient_list.get_children())
+        for p in self.patients:
+            self.patient_list.insert('', tk.END, iid=str(p['id']),
+                                     values=(p['name'], p['birth_date'] or '', p['n_visits']))
+        if keep and self.patient_list.exists(keep[0]):
+            self.patient_list.selection_set(keep)
+        elif self.patients:  # the patient of the work bar, else the first one
+            work = self.work_patient_row()
+            self.patient_list.selection_set(str((work or self.patients[0])['id']))
+        n = len(self.db.measurements(unassigned=True))
+        self.side.tab(0, text=f'Downloaded ({n})' if n else 'Downloaded')
+        self._fill_list()
+
+    def _fill_list(self):
         patient = self.current_patient()
-        if patient is not None:
-            self.rows = self.db.measurements(patient_id=patient['id'])
+        on_patients = self.on_patients_tab()
+        self._shown = (on_patients, self.patient_list.selection())
+        if on_patients:
+            self.rows = self.db.measurements(patient_id=patient['id']) if patient else []
         else:
-            self.rows = self.db.measurements(unassigned=self.show_var.get() == SHOW_UNASSIGNED)
-        self.tree.delete(*self.tree.get_children())
+            self.rows = self.db.measurements(unassigned=True)
+            self.checked &= {r['id'] for r in self.rows}
+        tree = self.tree
+        tree.delete(*tree.get_children())
         parents = {}
         if patient is not None:  # measurements grouped under the visits of the patient
             for v in self.db.visits(patient['id']):
                 parents[v['id']] = f'v{v["id"]}'
-                self.tree.insert('', tk.END, iid=f'v{v["id"]}', open=True,
-                                 text=f'Visit {v["visit_time"][:16]}',
-                                 values=('', '', '', '', f'{v["n"]} blow(s)  {v["note"] or ""}'))
-        self.checked &= {r['id'] for r in self.rows}
+                tree.insert('', tk.END, iid=f'v{v["id"]}', open=True,
+                            text=f'Visit {v["visit_time"][:16]}',
+                            values=('', '', '', '', f'{v["n"]} blow(s)  {v["note"] or ""}'))
         for r in self.rows:
-            self.tree.insert(parents.get(r['visit_id'], ''), tk.END, iid=f'm{r["id"]}',
-                             text=r['test_time'][:16],
-                             values=('[x]' if r['id'] in self.checked else '[ ]', fmt(r['fvc']), fmt(r['fev1']), fmt(r['fev1_fvc'], 1),
-                                     '' if patient is not None else r['patient_name'] or ''))
-        self.status_var.set(f'{len(self.rows)} measurements   |   database {self.db_path}')
+            tree.insert(parents.get(r['visit_id'], ''), tk.END, iid=f'm{r["id"]}',
+                        text=r['test_time'][:16],
+                        values=('[x]' if r['id'] in self.checked else '[ ]', fmt(r['fvc']),
+                                fmt(r['fev1']), fmt(r['fev1_fvc'], 1), ''))
+        what = f'patient {patient["name"]}' if patient else (
+            'patients: choose one' if on_patients else 'downloaded, not assigned to a patient')
+        self.status_var.set(f'{len(self.rows)} measurements ({what})   |   database {self.db_path}')
         self._update_checked()
         if self.rows:  # last visit (all its blows) or the last measurement
             last = self.tree.get_children()[-1]
@@ -486,8 +543,7 @@ class SpirometerApp:
         n = len(self.checked)
         self.db.assign_to_visit(sorted(self.checked), vid)
         self.checked.clear()
-        self.show_var.set(f'{patient["name"]} (#{patient["id"]})')
-        self.refresh()
+        self.show_patient(patient['id'])
         self.status_var.set(f'{n} measurement(s) assigned to {patient["name"]}, visit '
                             f'{self.db.visit(vid)["visit_time"][:16]}')
 
@@ -725,7 +781,7 @@ class SpirometerApp:
 
         def done(result):
             new, total = result
-            self.show_var.set(SHOW_UNASSIGNED)  # the new blows, ready to be ticked
+            self.side.select(0)  # the new blows, ready to be ticked
             self.refresh()
             messagebox.showinfo('Download', f'{new} new of {total} measurements saved '
                                             'in the database.', parent=self.root)
@@ -786,7 +842,6 @@ class SpirometerApp:
         except ValueError as exc:
             messagebox.showerror('Restore', f'Backup not restored: {exc}')
             return
-        self.show_var.set(SHOW_ALL)
         self.refresh()
         messagebox.showinfo('Restore', f'Database restored.\nPrevious content saved to\n{safety}')
 
@@ -795,7 +850,9 @@ class SpirometerApp:
     def _report_scope(self):
         patient = self.current_patient()
         if patient is None:
-            messagebox.showinfo('Report', 'Choose a patient in "Show" first.')
+            messagebox.showinfo('Report', 'Open the Patients tab and choose the patient. The '
+                                          'measurements in Downloaded belong to no patient yet: '
+                                          'assign them to a visit first.')
         return patient
 
     def _write_pdf(self, patient, path):

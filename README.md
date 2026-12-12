@@ -89,6 +89,8 @@ except for the single anonymised sample in `examples/`.
 - Python **3.8+** with tkinter (tested with 3.10)
 - [matplotlib](https://matplotlib.org/) - only for the plots; parsing and CSV export use the
   standard library only
+- [hidapi](https://pypi.org/project/hidapi/) - USB download
+- [sv-ttk](https://pypi.org/project/sv-ttk/) - Sun Valley theme (Windows 11 look) of the GUI
 - [pytest](https://pytest.org/) - only for the tests
 
 ## Installation
@@ -170,6 +172,17 @@ usually three). The blows of a visit are shown together in one plot.
   every blow (light points), the best value of each day (line; largest FVC, FEV1 and PEF of
   the day as ATS/ERS recommend for a session; blows of a visit count for the visit's day) and a least-squares trend with the change per
   year (from 3 days on). FVC and FEV1 also show the predicted values of the patient.
+
+**Plots**
+
+- Mouse wheel: zoom in / out around the cursor (Ctrl + wheel: only the x axis, Shift +
+  wheel: only the y axis).
+- Drag with the left button: move the plot. Double-click: back to the original view (also
+  the Home button of the toolbar).
+- Hovering near a curve shows the nearest point with its values (e.g. volume and flow) and
+  marks it.
+- The toolbar under the plot also has zoom to rectangle, pan, back / forward and saving the
+  plot as an image; while its Zoom or Pan mode is on, it handles the mouse.
 
 **Database location and versions**
 
@@ -332,6 +345,7 @@ approximate.
 | `spirometer_gui.py`    | GUI: database of patients and measurements           |
 | `spirometer_db.py`     | SQLite storage, backup / restore                     |
 | `spirometer_report.py` | longitudinal analysis, PDF report, e-mail            |
+| `plot_interaction.py`  | wheel zoom, drag pan and hover values in the plots   |
 | `spirometer_usb.py`    | download measurements from the device over USB       |
 | `run_download.bat`     | download from the device into the database           |
 | `documentation/`       | USB protocol description                             |

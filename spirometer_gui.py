@@ -30,12 +30,14 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
+import sv_ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
 import spirometer_parse as sp
 import spirometer_report as rep
 import spirometer_db
+from plot_interaction import PlotInteraction
 from spirometer_db import Database, age_at
 
 DEFAULT_DB = Path(__file__).resolve().with_name('spirometer.db')
@@ -116,8 +118,9 @@ class SpirometerApp:
         self.geometries = {}  # window key -> geometry, saved in the database on exit
         root.geometry(self.db.get_setting('geometry_main') or '1500x900')
         root.bind('<Configure>', lambda e: self._remember(root, 'main', e))
+        sv_ttk.set_theme('light')  # Sun Valley theme: Windows 11 look for ttk widgets
         line = tkfont.nametofont('TkDefaultFont').metrics('linespace')
-        ttk.Style(root).configure('Treeview', rowheight=int(line * 1.3))
+        ttk.Style(root).configure('Treeview', rowheight=int(line * 1.25))
         self._menu()
 
         top = ttk.Frame(root, padding=4)
@@ -189,7 +192,8 @@ class SpirometerApp:
         self.tabs.add(mtab, text='Measurement')
         self.figure = Figure(figsize=(6, 3))  # small: the canvas only takes the space left
         self.canvas = FigureCanvasTkAgg(self.figure, master=mtab)
-        NavigationToolbar2Tk(self.canvas, mtab).update()
+        self.interaction = PlotInteraction(self.canvas, NavigationToolbar2Tk(self.canvas, mtab),
+                                           fontsize=14)  # the 15 inch figure is shown scaled
         tcols = ('unit', 'parser', 'device', 'diff', 'pred', 'pct')
         self.table = ttk.Treeview(mtab, columns=tcols, show='tree headings', height=len(ROWS))
         self.table.heading('#0', text='Parameter')
@@ -203,23 +207,28 @@ class SpirometerApp:
         self.pred_label = ttk.Label(mtab, textvariable=self.pred_note, padding=(6, 3),
                                     foreground='#A04000')
         self.pred_label.pack(side=tk.BOTTOM, fill=tk.X)
+        self.pred_label.bind('<Configure>', lambda e: self.pred_label.configure(
+            wraplength=max(e.width - 12, 100)))
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         # runs after matplotlib's own resize handler (add='+')
         self.figure_width = FIGURE_WIDTH_IN  # the overlay of several blows uses LONG_WIDTH_IN
-        self.canvas.get_tk_widget().bind(
-            '<Configure>', lambda e: self._scale_figure(e, self.figure, self.canvas,
-                                                        self.figure_width), add='+')
+        for ev in ('<Configure>', '<Map>'):
+            self.canvas.get_tk_widget().bind(
+                ev, lambda e: self._scale_figure(e, self.figure, self.canvas,
+                                                 self.figure_width), add='+')
 
         # longitudinal tab
         ltab = ttk.Frame(self.tabs)
         self.tabs.add(ltab, text='Longitudinal')
         self.long_figure = Figure(figsize=(6, 4))
         self.long_canvas = FigureCanvasTkAgg(self.long_figure, master=ltab)
-        NavigationToolbar2Tk(self.long_canvas, ltab).update()
+        self.long_interaction = PlotInteraction(self.long_canvas,
+                                                NavigationToolbar2Tk(self.long_canvas, ltab))
         self.long_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        self.long_canvas.get_tk_widget().bind(
-            '<Configure>', lambda e: self._scale_figure(e, self.long_figure, self.long_canvas,
-                                                        LONG_WIDTH_IN), add='+')
+        for ev in ('<Configure>', '<Map>'):
+            self.long_canvas.get_tk_widget().bind(
+                ev, lambda e: self._scale_figure(e, self.long_figure, self.long_canvas,
+                                                 LONG_WIDTH_IN), add='+')
 
         self.status_var = tk.StringVar()
         ttk.Label(root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W).pack(
@@ -484,8 +493,9 @@ class SpirometerApp:
 
     @staticmethod
     def _scale_figure(event, figure, canvas, width_in):
-        # the figures are laid out for a fixed width in inches; keep that layout at any size
-        w, h = event.width, event.height
+        # the figures are laid out for a fixed width in inches; keep that layout at any size.
+        # Also on <Map>: matplotlib then rescales the dpi by the Windows display scaling.
+        w, h = event.widget.winfo_width(), event.widget.winfo_height()
         if w < 50 or h < 50:
             return
         dpi = w / width_in
@@ -517,6 +527,7 @@ class SpirometerApp:
             self.canvas.draw_idle()
             self.status_var.set(f'ERROR in measurement {r["test_time"]}: {exc}')
             return
+        self.interaction.reset()
         self.canvas.draw_idle()
         pred = rep.predicted(patient, r, EQUATIONS[self.eq_var.get()])
         self.table.delete(*self.table.get_children())
@@ -564,6 +575,7 @@ class SpirometerApp:
     def draw_longitudinal(self):
         rep.draw_longitudinal(self.long_figure, self.rows, self.current_patient(),
                               EQUATIONS[self.eq_var.get()])
+        self.long_interaction.reset()
         self.long_canvas.draw_idle()
 
     def export_csv(self):

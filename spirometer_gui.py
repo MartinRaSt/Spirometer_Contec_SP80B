@@ -13,6 +13,8 @@ Usage:
 """
 
 import argparse
+import os
+import subprocess
 import shutil
 import sys
 import json
@@ -73,7 +75,8 @@ MEASUREMENTS
 - Measurements > Export selected to CSV: values and curve points.
 
 REPORT
-- Report > PDF report: for the patient chosen in Show; the selected visits get a page with
+- Report > PDF preview (Ctrl+P) opens the report in the PDF viewer of the system, Save PDF
+  report (Ctrl+S) saves it. For the patient chosen in Show; the selected visits get a page with
   their curves. E-mail report sends the PDF (set up Report > E-mail settings first; the
   password is asked for each time and never stored). With Sending = mapi (Windows) the
   report opens as a new message in your mail program instead.
@@ -83,7 +86,8 @@ DATA
 - Device > Erase device memory: only after everything is downloaded and two confirmations.
 
 KEYS
-F1 help, Del delete, Space tick, Double-click edit visit, Ctrl+Q exit.
+F1 help, Del delete, Space tick, Double-click edit visit, Ctrl+P PDF preview,
+Ctrl+S save PDF, Ctrl+Q exit.
 '''
 
 # (label, unit, key in compute_params, database column)
@@ -242,6 +246,8 @@ class SpirometerApp:
         root.report_callback_exception = self._on_error
         root.bind_all('<F1>', lambda e: self.help())
         root.bind_all('<Control-q>', lambda e: self.close())
+        root.bind_all('<Control-p>', lambda e: self.pdf_preview())
+        root.bind_all('<Control-s>', lambda e: self.pdf_report())
         self.refresh()
 
     def _menu(self):
@@ -269,7 +275,8 @@ class SpirometerApp:
         m.add_command(label='Erase device memory...', command=self.erase_device)
         bar.add_cascade(label='Device', menu=m)
         m = tk.Menu(bar, tearoff=False)
-        m.add_command(label='PDF report...', command=self.pdf_report)
+        m.add_command(label='PDF preview', command=self.pdf_preview, accelerator='Ctrl+P')
+        m.add_command(label='Save PDF report...', command=self.pdf_report, accelerator='Ctrl+S')
         m.add_command(label='E-mail report...', command=self.email_report)
         m.add_command(label='E-mail settings...', command=self.email_settings)
         bar.add_cascade(label='Report', menu=m)
@@ -794,19 +801,35 @@ class SpirometerApp:
     def _write_pdf(self, patient, path):
         rep.build_pdf(path, patient, self.rows, self.selected_ids(), EQUATIONS[self.eq_var.get()])
 
+    def pdf_preview(self):
+        """Write the report to a temporary file and open it in the system PDF viewer."""
+        patient = self._report_scope()
+        if patient is None:
+            return
+        tmp = Path(tempfile.mkdtemp(prefix='spirometry-'))
+        self.temp_dirs.append(tmp)  # deleted on exit; the viewer may keep the file open
+        pdf = tmp / f'{self._report_name(patient)}.pdf'
+        self._write_pdf(patient, pdf)
+        open_with_system(pdf)
+        self.status_var.set(f'Report preview opened ({pdf.name})')
+
+    @staticmethod
+    def _report_name(patient) -> str:
+        name = ''.join(c if c.isalnum() or c in '-_' else '_' for c in patient['name'])
+        return f'spirometry-{name}-{datetime.now():%Y%m%d}'
+
     def pdf_report(self):
         patient = self._report_scope()
         if patient is None:
             return
         path = filedialog.asksaveasfilename(
             title='PDF report', defaultextension='.pdf',
-            initialfile=f'spirometry-{patient["name"].replace(" ", "_")}-{datetime.now():%Y%m%d}.pdf',
-            filetypes=[('PDF', '*.pdf')])
-        if path:
-            self._write_pdf(patient, path)
-            messagebox.showinfo('Report', f'Report saved to\n{path}\n\nThe selected visit(s) / '
-                                          f'measurements ({len(self.selected_ids())}) are shown '
-                                          'with their curves.')
+            initialfile=f'{self._report_name(patient)}.pdf', filetypes=[('PDF', '*.pdf')])
+        if not path:
+            return
+        self._write_pdf(patient, path)
+        if messagebox.askyesno('Report', f'Report saved to\n{path}\n\nOpen it now?'):
+            open_with_system(Path(path))
 
     def email_settings(self):
         values = {k: self.db.get_setting(f'smtp_{k}') for k in SMTP_KEYS}
@@ -1173,6 +1196,14 @@ def open_database_interactively(root, path):
                 confirmoverwrite=False, filetypes=[('Spirometer database', '*.db')])
             if not path:
                 return None
+
+
+def open_with_system(path: Path) -> None:
+    """Open a file in the program the operating system uses for its type."""
+    if sys.platform == 'win32':
+        os.startfile(path)  # noqa: S606 - our own generated file
+    else:
+        subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)])
 
 
 def load_config() -> dict:

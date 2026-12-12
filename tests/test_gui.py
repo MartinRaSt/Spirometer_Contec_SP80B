@@ -217,3 +217,18 @@ def test_email_report_via_mapi(app, monkeypatch):
     assert sent == [('p@example.org', b'%PDF')]
     assert spirometer_gui.validate_smtp({'method': 'mapi', 'host': '', 'port': '',
                                          'security': '', 'user': '', 'sender': ''}) == ''
+
+
+def test_pdf_preview_opens_temporary_file(app, monkeypatch):
+    import spirometer_gui
+    pid = app.db.add_patient(name='P / Q')  # characters not allowed in file names
+    app.db.assign_to_visit(app.selected_ids(), app.db.add_visit(pid, '2024-01-02 03:00'))
+    app.refresh()
+    app.show_box.current(2)
+    app.refresh()
+    opened = []
+    monkeypatch.setattr(spirometer_gui, 'open_with_system', opened.append)
+    app.pdf_preview()
+    (pdf,) = opened
+    assert pdf.read_bytes().startswith(b'%PDF') and pdf.name.startswith('spirometry-P___Q-')
+    assert pdf.parent in app.temp_dirs  # removed on exit

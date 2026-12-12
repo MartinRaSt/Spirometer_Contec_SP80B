@@ -226,7 +226,8 @@ usually three). The blows of a visit are shown together in one plot.
 | Measurements | Delete selected... (Del) | deletes the selected measurements including their curves from the database, after confirmation |
 | Device | Download to database | downloads all measurements from the spirometer; existing ones are kept |
 | Device | Erase device memory... | see below |
-| Report | PDF report... | saves the report of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements with all parameters; when nothing is selected the last visit is used; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
+| Report | PDF preview (Ctrl+P) | creates the report in a temporary file and opens it in the PDF viewer of the system; the file is deleted when the program closes |
+| Report | Save PDF report... (Ctrl+S) | saves the report (and offers to open it) of the patient chosen in **Show**: summary page with patient data, trend table and list of measurements with all parameters; when nothing is selected the last visit is used; for each selected visit one page with all its curves and values; longitudinal page; one page with plots for each selected blow |
 | Report | E-mail report... | sends the PDF of the patient chosen in **Show** to the patient's e-mail address |
 | Report | E-mail settings... | **Sending**: `mapi` (Windows) opens the report as a new message in the default mail program (Outlook, Thunderbird, ...) with recipient, subject, text and the PDF filled in; you check and send it there, no server settings or password needed. `smtp` sends it directly: SMTP server, port, security (`ssl` = port 465, `starttls` = port 587), login and sender; the password is never stored, it is asked for when sending (Gmail needs an app password). Default on Windows: `mapi`. |
 

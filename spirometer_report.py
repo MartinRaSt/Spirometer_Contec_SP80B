@@ -136,6 +136,28 @@ def repeatability(rows) -> dict:
     return out
 
 
+TABLE_PARAMS = [('fvc', 'FVC', 'L'), ('fev1', 'FEV1', 'L'), ('fev1_fvc', 'FEV1/FVC', '%'),
+                ('pef', 'PEF', 'L/s'), ('fef25', 'FEF25', 'L/s'), ('fef50', 'FEF50', 'L/s'),
+                ('fef75', 'FEF75', 'L/s'), ('fef2575', 'FEF25-75', 'L/s')]
+
+
+def best_values(rows) -> dict:
+    """Best values of a session (ATS/ERS 2019).
+
+    Largest FVC, FEV1 and PEF of all blows; FEV1/FVC = best FEV1 / best FVC; the flows
+    FEF25..FEF25-75 come from the best test (largest FVC + FEV1).
+    """
+    best = {k: max((r[k] for r in rows if r[k] is not None), default=None)
+            for k in ('fvc', 'fev1', 'pef')}
+    best['fev1_fvc'] = (best['fev1'] / best['fvc'] * 100
+                        if best['fvc'] and best['fev1'] is not None else None)
+    complete = [r for r in rows if r['fvc'] is not None and r['fev1'] is not None]
+    top = max(complete, key=lambda r: r['fvc'] + r['fev1']) if complete else None
+    for k in ('fef25', 'fef50', 'fef75', 'fef2575'):
+        best[k] = top[k] if top is not None else None
+    return best
+
+
 def draw_overlay(fig, rows, patient=None, heading=None, equation='nhanes') -> None:
     """Flow-Volume and Volume-Time of one or more measurements in one plot, values below."""
     fig.clear()
@@ -144,8 +166,8 @@ def draw_overlay(fig, rows, patient=None, heading=None, equation='nhanes') -> No
         if not rows:
             fig.text(0.5, 0.5, 'No measurement selected', ha='center', va='center')
             return
-        gs = fig.add_gridspec(2, 2, height_ratios=[3, 1.1], hspace=0.3, wspace=0.22,
-                              left=0.06, right=0.98, top=0.88, bottom=0.03)
+        gs = fig.add_gridspec(2, 2, height_ratios=[2.5, 1.5], hspace=0.28, wspace=0.22,
+                              left=0.06, right=0.98, top=0.88, bottom=0.02)
         ax_fv, ax_vt = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
         for i, r in enumerate(rows):
             tr = sp.parse_dt_bytes(r['dt'])['triplets']
@@ -163,27 +185,33 @@ def draw_overlay(fig, rows, patient=None, heading=None, equation='nhanes') -> No
             ax.legend(fontsize=8, loc='upper right')
         ax_fv.set_xlim(left=0)
 
-        cols = ['#', 'Time', 'FVC L', 'FEV1 L', 'FEV1/FVC %', 'PEF L/s', 'FEF25-75 L/s',
-                'FVC pred', 'FVC %pred', 'FEV1 pred', 'FEV1 %pred']
+        # parameters as rows, blows as columns (as in clinical spirometry reports)
+        best = best_values(rows)
+        pred = predicted(patient, rows[0], equation) or {}
+        header = ['Parameter', 'Unit'] + [f'{i + 1}: {r["test_time"][11:16]}'
+                                          for i, r in enumerate(rows)] + ['Best', 'Pred', '% Pred']
         cells = []
-        for i, r in enumerate(rows):
-            pred = predicted(patient, r, equation) or {}
-            pct = {k: r[k] / pred[k] * 100 if pred.get(k) and r[k] is not None else None
-                   for k in ('fvc', 'fev1')}
-            cells.append([str(i + 1), r['test_time'][:19], _f(r['fvc']), _f(r['fev1']),
-                          _f(r['fev1_fvc'], 1), _f(r['pef']), _f(r['fef2575']),
-                          _f(pred.get('fvc')), _f(pct['fvc'], 0), _f(pred.get('fev1')),
-                          _f(pct['fev1'], 0)])
+        for key, label, unit in TABLE_PARAMS:
+            digits = 1 if key == 'fev1_fvc' else 2
+            p = pred.get(key)
+            pct = best[key] / p * 100 if p and best[key] is not None else None
+            cells.append([label, unit] + [_f(r[key], digits) for r in rows]
+                         + [_f(best[key], digits), _f(p), _f(pct, 0)])
         ax_t = fig.add_subplot(gs[1, :])
         ax_t.axis('off')
-        widths = [0.04, 0.16] + [0.8 / (len(cols) - 2)] * (len(cols) - 2)
-        t = ax_t.table(cellText=cells, colLabels=cols, loc='upper center', cellLoc='right',
+        n = len(rows)
+        widths = [0.11, 0.06] + [0.55 / n] * n + [0.09, 0.09, 0.1]
+        t = ax_t.table(cellText=cells, colLabels=header, loc='upper center', cellLoc='right',
                        colWidths=widths)
         t.auto_set_font_size(False)
         t.set_fontsize(8)
-        for i in range(len(rows)):
-            t[i + 1, 0].set_facecolor(COLORS[i % len(COLORS)])
-            t[i + 1, 0].get_text().set_color('white')
+        t.scale(1, 1.15)
+        for i in range(n):  # blow columns in the colour of their curve
+            t[0, i + 2].set_facecolor(COLORS[i % len(COLORS)])
+            t[0, i + 2].get_text().set_color('white')
+        for row in range(len(cells) + 1):
+            t[row, 0].get_text().set_ha('left')
+            t[row, n + 2].set_text_props(weight='bold')
 
         who = f'{patient["name"]} - ' if patient is not None else ''
         title = (f'{who}{heading or f"{len(rows)} measurement(s)"}, values computed by the device, '

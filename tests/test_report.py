@@ -100,11 +100,16 @@ def test_repeatability():
 def test_overlay_draws_every_blow():
     from matplotlib.figure import Figure
     rows = [{'dt': DT, 'test_time': f'2024-01-01 10:0{i}:00', 'fvc': 4.0 + i / 10, 'fev1': 3.0,
-             'fev1_fvc': 75.0, 'pef': 6.0, 'fef2575': 3.0} for i in range(3)]
+             'fev1_fvc': 75.0, 'pef': 6.0, 'fef25': 5.0, 'fef50': 3.5, 'fef75': 1.5,
+             'fef2575': 3.0} for i in range(3)]
     fig = Figure()
     rep.draw_overlay(fig, rows)
-    fv, vt = fig.axes[:2]
+    fv, vt, tab = fig.axes[:3]
     assert len(fv.lines) == 3 and len(vt.get_legend().get_texts()) == 3
+    t = tab.tables[0]
+    labels = [t[r, 0].get_text().get_text() for r in range(1, len(rep.TABLE_PARAMS) + 1)]
+    assert labels == ['FVC', 'FEV1', 'FEV1/FVC', 'PEF', 'FEF25', 'FEF50', 'FEF75', 'FEF25-75']
+    assert t[0, 5].get_text().get_text() == 'Best' and t[1, 5].get_text().get_text() == '4.20'
 
 
 def test_export_csv(tmp_path):
@@ -153,3 +158,13 @@ def test_send_mapi_without_recipient_and_errors(tmp_path, monkeypatch):
     fake_mapi(monkeypatch, code=2)
     with pytest.raises(RuntimeError, match='MAPI code 2'):
         rep.send_mapi('a@b.cz', 'S', 'B', [])
+
+
+def test_best_values_ats_ers():
+    rows = [{'fvc': 4.0, 'fev1': 3.5, 'pef': 7.0, 'fef25': 1, 'fef50': 1, 'fef75': 1, 'fef2575': 1},
+            {'fvc': 4.3, 'fev1': 3.0, 'pef': 6.0, 'fef25': 2, 'fef50': 2, 'fef75': 2, 'fef2575': 2},
+            {'fvc': 4.2, 'fev1': 3.4, 'pef': 6.5, 'fef25': 3, 'fef50': 3, 'fef75': 3, 'fef2575': 3}]
+    b = rep.best_values(rows)
+    assert (b['fvc'], b['fev1'], b['pef']) == (4.3, 3.5, 7.0)  # largest of all blows
+    assert b['fev1_fvc'] == pytest.approx(3.5 / 4.3 * 100)
+    assert b['fef50'] == 3  # from the blow with the largest FVC + FEV1 (4.2 + 3.4)

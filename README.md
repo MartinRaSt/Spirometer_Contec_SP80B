@@ -164,8 +164,11 @@ usually three). The blows of a visit are shown together in one plot.
     patient, the predicted values and % of predicted (age on the day of the measurement;
     equation chosen in **Predicted values**);
   - a visit or several blows selected: all curves in one Flow-Volume and one Volume-Time plot
-    (colour-blind safe colours), a table of the device values of each blow with the predicted
-    FVC and FEV1 and % of predicted (equation from **Predicted values**), and the
+    (colour-blind safe colours) and a table of all parameters (FVC, FEV1, FEV1/FVC, PEF,
+    FEF25, FEF50, FEF75, FEF25-75; device values) with one column per blow, the best value
+    (ATS/ERS 2019: largest FVC, FEV1 and PEF; FEV1/FVC from them; the FEF values from the
+    blow with the largest FVC + FEV1), the predicted FVC and FEV1 and % of predicted
+    (equation from **Predicted values**), and the
     repeatability check of ATS/ERS 2019 (the two largest FVC and the two largest FEV1 differ
     by at most 0.150 L).
 - Tab **Longitudinal**: FVC, FEV1, FEV1/FVC and PEF over time for the shown measurements -

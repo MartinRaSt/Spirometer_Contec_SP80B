@@ -150,7 +150,7 @@ def test_equation_changes_visit_table(app):
 
     def fvc_pred():
         t = app.figure.axes[2].tables[0]
-        return t[1, 7].get_text().get_text()
+        return t[1, 4].get_text().get_text()  # FVC row, Pred column (one blow)
     first = fvc_pred()
     app.eq_var.set('ECCS 1993')
     app.show_selected()

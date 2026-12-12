@@ -18,7 +18,7 @@ from pathlib import Path
 
 import spirometer_parse as sp
 
-APP_VERSION = '1.5.0'
+APP_VERSION = '1.5.1'
 # Version of the database layout, stored in PRAGMA user_version. Changing the layout:
 # raise SCHEMA_VERSION, update SCHEMA (new databases) and add a step to MIGRATIONS
 # (existing databases, one step per version).
